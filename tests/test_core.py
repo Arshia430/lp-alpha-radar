@@ -9,14 +9,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.cache import SCAN_CACHE, cache_meta
+from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
 from app.core.pool_intel import (
     dexscreener_url,
+    direct_pool_url,
     explorer_url,
     geckoterminal_url,
     live_ratio_price,
     truncate_address,
     wash_trade_flag,
 )
+from app.scanner import alpha_score, enrich_pool
 from app.core.risk_engine import unverified_token_risk
 from app.core.v3_math import (
     V3PositionInputs,
@@ -161,6 +164,66 @@ def test_cached_scanner_and_health() -> None:
         assert "source_status" in body
         assert "cache_age_seconds" in body
         assert body["count"] >= 1
+
+
+def test_direct_pool_urls() -> None:
+    addr = "0x1234567890123456789012345678901234567890"
+    uni = direct_pool_url(
+        {
+            "dex": "uniswap-v3-ethereum",
+            "name": "ETH/USDC",
+            "chain": "eth",
+            "pool_address": addr,
+        }
+    )
+    assert uni and "app.uniswap.org" in uni and addr in uni
+    met = direct_pool_url(
+        {"dex": "meteora", "chain": "solana", "pool_address": "SolPool123", "name": "SOL/USDC"}
+    )
+    assert met and "meteora" in met
+    aero = direct_pool_url(
+        {"dex": "aerodrome-slipstream", "chain": "base", "token0_symbol": "WETH", "name": "WETH/USDC"}
+    )
+    assert aero and "aerodrome.finance" in aero
+    fb = direct_pool_url(
+        {
+            "dex": "unknown-dex",
+            "chain": "base",
+            "pool_address": addr,
+            "geckoterminal_url": geckoterminal_url("base", addr),
+        }
+    )
+    assert fb and ("dexscreener" in fb or "geckoterminal" in fb)
+
+
+def test_category_classification() -> None:
+    assert classify_category({"dex": "aerodrome-slipstream", "name": "A/B"}) == CATEGORY_CLMM
+    assert classify_category({"dex": "pendle", "name": "PT"}) == CATEGORY_YIELD
+    assert classify_category({"dex": "aave-v3", "name": "USDC"}) == CATEGORY_LENDING
+
+
+def test_high_score_without_perp_hedge() -> None:
+    pool = {
+        "dex": "pendle",
+        "name": "USDC",
+        "chain": "ethereum",
+        "category": CATEGORY_YIELD,
+        "tvl_usd": 800_000,
+        "vol_24h_usd": 200_000,
+        "fee_apr": 12,
+        "reward_apr": 6,
+        "effective_apr": 18,
+        "token0_verified": True,
+        "token1_verified": True,
+        "token0_symbol": "USDC",
+        "token1_symbol": "USDT",
+        "outlier": False,
+        "wash_trade_flag": False,
+        "source": "defillama",
+    }
+    hedge = {"hedgeable": False, "funding_apr": 0, "venue": None, "ticker": None}
+    meta = {"trap_risk": False, "freeze_risk": False, "unverified_token_risk": False}
+    assert alpha_score(pool, hedge, meta) >= 70
 
 
 def test_aerodrome_slipstream_reward_not_farm_trap() -> None:

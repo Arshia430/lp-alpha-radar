@@ -6,6 +6,7 @@ from typing import Any
 
 from app.clients.http_client import safe_get_json_detail
 from app.config import is_vfat_supported_dex
+from app.core.categories import CATEGORY_CLMM
 
 VFAT_ENDPOINTS = (
     "https://api.vfat.io/v3/farms",
@@ -79,6 +80,7 @@ def _farm_record(farm: dict[str, Any]) -> dict[str, Any] | None:
     vfat_url = f"https://vfat.io/yield?search={pair.replace(' ', '%20')}"
     return {
         "source": "vfat",
+        "category": CATEGORY_CLMM,
         "pool_id": f"vfat:{farm_id}",
         "chain": chain,
         "dex": dex,

@@ -1,4 +1,4 @@
-"""Merge sources, anti-trap engine, alpha scoring."""
+"""Merge sources, anti-trap engine, alpha scoring (V3)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,12 @@ from typing import Any
 from app.clients import defillama, geckoterminal, perps, vfat
 from app.config import (
     ALPHA_GEM_MIN,
+    ALPHA_VOL_TVL_HIGH,
+    ALPHA_VOL_TVL_LOW,
+    APR_SCORE_CLMM_HIGH,
+    APR_SCORE_CLMM_LOW,
+    APR_SCORE_LEND_HIGH,
+    APR_SCORE_LEND_LOW,
     EMERGING_CHAIN_BONUS,
     FEE_APR_GEM_MIN,
     GAMMA_DRAG,
@@ -26,7 +32,8 @@ from app.config import (
     is_stable,
     is_ve33_dex,
 )
-from app.core.pool_intel import merge_pool_records
+from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
+from app.core.pool_intel import direct_pool_url, merge_pool_records, passes_phantom_filter
 from app.core.risk_engine import freeze_risk_tags, unverified_token_risk
 
 
@@ -81,7 +88,7 @@ def trap_reasons(p: dict[str, Any]) -> list[str]:
     if tvl < TVL_TRAP_MIN:
         reasons.append(f"TVL ${tvl:,.0f} < $50k")
     if effective > TRAP_APR_MAX:
-        reasons.append(f"Total APR {effective:.0f}% > 400% mirage trap")
+        reasons.append(f"Total APR {effective:.0f}% > 500% depeg/mirage trap")
     if tvl > 0 and vol / tvl > TRAP_VOL_TVL_MAX:
         reasons.append(f"Vol/TVL {vol/tvl:.1f}x > 12x wash/crisis")
     tx = p.get("tx_24h")
@@ -119,48 +126,69 @@ def classify_pair(p: dict[str, Any]) -> dict[str, Any]:
 
 
 def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) -> float:
-    score = 50.0
+    score = 52.0
+    category = classify_category(p)
     chain = (p.get("chain") or "").lower()
     if chain in EMERGING_CHAIN_BONUS or "hyper" in chain:
-        score += 12
+        score += 10
     tvl = float(p.get("tvl_usd") or 0)
     if TVL_SWEET_LOW <= tvl <= TVL_SWEET_HIGH:
-        score += 15
+        score += 12
     vol = float(p.get("vol_24h_usd") or 0)
     vol_tvl = vol / tvl if tvl > 0 else 0
-    if 0.5 <= vol_tvl <= 6.0:
+    if ALPHA_VOL_TVL_LOW <= vol_tvl <= ALPHA_VOL_TVL_HIGH:
         score += 12
     eff = _effective_apr(p)
-    if 25 <= eff <= 250:
-        score += 10
-    if hedge.get("hedgeable"):
-        score += 10
-        if float(hedge.get("funding_apr") or 0) > 0:
-            score += 8
+    if category in (CATEGORY_CLMM, CATEGORY_YIELD):
+        if APR_SCORE_CLMM_LOW <= eff <= APR_SCORE_CLMM_HIGH:
+            score += 16
+    elif category == CATEGORY_LENDING:
+        if APR_SCORE_LEND_LOW <= eff <= APR_SCORE_LEND_HIGH:
+            score += 16
+        elif eff > APR_SCORE_LEND_HIGH:
+            score += 6
+    if p.get("token0_verified") and p.get("token1_verified"):
+        score += 8
     t0 = p.get("token0_symbol") or p.get("token0") or ""
     t1 = p.get("token1_symbol") or p.get("token1") or ""
     if is_decentral_stable(t0) or is_decentral_stable(t1):
-        score += 5
+        score += 4
     if p.get("vfat_supported"):
-        score += 3
+        score += 2
     if meta.get("freeze_risk"):
-        score -= 15
+        score -= 10
     if meta.get("unverified_token_risk"):
         score -= 12
     if meta.get("trap_risk"):
-        score -= 45
+        score -= 40
     return max(0.0, min(100.0, score))
 
 
 def net_apr(p: dict[str, Any], hedge: dict[str, Any], pair_type: str) -> float:
     effective = _effective_apr(p)
-    funding = float(hedge.get("funding_apr") or 0)
+    funding = float(hedge.get("funding_apr") or 0) if hedge.get("hedgeable") else 0.0
     ratio = 1.0 if pair_type != "stable_stable" else 0.0
     drag = GAMMA_DRAG.get(pair_type, 0.09)
-    return effective + (funding * ratio) - (drag * 100)
+    net = effective + (funding * ratio) - (drag * 100)
+    return net if hedge.get("hedgeable") else effective
+
+
+def optional_hedge_label(hedge: dict[str, Any]) -> str | None:
+    if not hedge.get("hedgeable"):
+        return None
+    venue = hedge.get("venue") or "Perp"
+    if "Lighter" in venue:
+        return "Optional Hedge: Lighter 0%"
+    if "Hyperliquid" in venue:
+        return "Optional Hedge: HL"
+    return f"Optional Hedge: {venue}"
 
 
 def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
+    category = classify_category(p)
+    p["category"] = category
+    if not passes_phantom_filter(p, category):
+        return {}
     ve33 = bool(p.get("is_ve33_dex")) or is_ve33_dex(
         str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
     )
@@ -205,6 +233,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
         risk_tags.append("[VE(3,3)]")
     if p.get("vfat_supported"):
         risk_tags.append("[VFAT]")
+    durl = direct_pool_url(p)
+    oh = optional_hedge_label(hedge)
     out = dict(p)
     out.update(
         {
@@ -222,6 +252,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "vol_tvl": round(vol_tvl, 2),
             "net_apr": round(net, 2),
             "hedge": hedge,
+            "optional_hedge": oh,
+            "direct_pool_url": durl,
             "fee_reward_apr": round(fee_apr + reward_apr, 2),
             "total_apr": round(eff, 2),
         }
@@ -249,7 +281,9 @@ async def scan_all_with_status() -> tuple[list[dict[str, Any]], dict[str, dict[s
             t1 = p.get("token1")
             if t1:
                 hedge = perps.hedge_quote_for_token(str(t1))
-        enriched.append(enrich_pool(p, hedge))
+        row = enrich_pool(p, hedge)
+        if row:
+            enriched.append(row)
     enriched.sort(key=lambda x: x.get("alpha_score", 0), reverse=True)
     status = {
         "geckoterminal": {"count": len(gt), "error": gt_err},

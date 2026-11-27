@@ -7,12 +7,12 @@ from typing import Any
 
 from app.clients.http_client import safe_get_json_detail
 from app.config import (
-    CLMM_PROJECT_KEYWORDS,
     DEFILLAMA_CHAIN_NAMES,
     is_ve33_dex,
     is_vfat_supported_dex,
     parse_fee_tier_from_name,
 )
+from app.core.categories import classify_category, protocol_matches_v3
 from app.core.pool_intel import explorer_url
 
 YIELDS_URL = "https://yields.llama.fi/pools"
@@ -25,18 +25,15 @@ def last_scan_status() -> tuple[int, str | None]:
     return _last_scan_count, _last_scan_error
 
 
-def _is_clmm_project(project: str) -> bool:
-    pl = project.lower()
-    return any(k in pl for k in CLMM_PROJECT_KEYWORDS)
-
-
 def _chain_slug(chain: str) -> str:
     c = chain.lower().replace(" ", "")
-    if c == "hyperliquid":
-        return "hyperevm"
-    if c == "avalanche":
-        return "avax"
-    return c
+    mapping = {
+        "hyperliquid": "hyperevm",
+        "avalanche": "avax",
+        "ethereum": "eth",
+        "binance": "bsc",
+    }
+    return mapping.get(c, c)
 
 
 def _fee_from_meta(pool_meta: str | None, symbol: str) -> tuple[float, float]:
@@ -74,8 +71,10 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
         if chain not in DEFILLAMA_CHAIN_NAMES:
             continue
         project = p.get("project") or ""
-        if not _is_clmm_project(project):
+        stub = {"dex": project, "name": p.get("symbol") or project, "source": "defillama"}
+        if not protocol_matches_v3(stub):
             continue
+        category = classify_category(stub)
         symbol = p.get("symbol") or project
         tvl = float(p.get("tvlUsd") or 0)
         apy_base = float(p.get("apyBase") or 0)
@@ -102,6 +101,7 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
                 "pool_id": f"ll:{pool_id}",
                 "chain": chain_slug,
                 "dex": project,
+                "category": category,
                 "name": symbol,
                 "token0": t0,
                 "token1": t1,

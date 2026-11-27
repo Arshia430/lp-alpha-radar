@@ -50,6 +50,9 @@ GECKO_NETWORKS: list[str] = [
     "base",
     "arbitrum",
     "avax",
+    "eth",
+    "solana",
+    "optimism",
     "sonic",
     "unichain",
 ]
@@ -61,9 +64,13 @@ DEFILLAMA_CHAIN_NAMES: frozenset[str] = frozenset(
         "Base",
         "Arbitrum",
         "Avalanche",
+        "Ethereum",
+        "Solana",
+        "Optimism",
         "Sonic",
         "Unichain",
         "Berachain",
+        "BSC",
     }
 )
 
@@ -134,7 +141,16 @@ TVL_GEM_MAX = 3_000_000.0
 TVL_SWEET_LOW = 75_000.0
 TVL_SWEET_HIGH = 2_500_000.0
 
-TRAP_APR_MAX = 400.0
+TRAP_APR_MAX = 500.0
+VOL_MIN_CLMM_USD = 10_000.0
+TVL_MIN_LENDING_USD = 250_000.0
+MIN_EFFECTIVE_APR_LENDING = 4.0
+ALPHA_VOL_TVL_LOW = 0.3
+ALPHA_VOL_TVL_HIGH = 8.0
+APR_SCORE_CLMM_LOW = 15.0
+APR_SCORE_CLMM_HIGH = 250.0
+APR_SCORE_LEND_LOW = 5.0
+APR_SCORE_LEND_HIGH = 20.0
 TRAP_VOL_TVL_MAX = 12.0
 TRAP_TX_MIN = 120
 TRAP_FEE_APR_MIN = 12.0

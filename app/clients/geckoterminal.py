@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from app.clients.http_client import safe_get_json_detail
+from app.core.categories import CATEGORY_CLMM
 from app.config import (
     GECKO_NETWORKS,
     GECKO_PRIORITY_DEXES,
@@ -24,7 +25,7 @@ from app.core.pool_intel import (
 )
 
 _SEM = asyncio.Semaphore(2)
-_DELAY = 0.4
+_DELAY = 0.35
 INCLUDE = "include=base_token,quote_token,dex"
 
 _last_scan_error: str | None = None
@@ -174,6 +175,7 @@ def _pool_record(
         "pool_id": f"gt:{network}:{pool_addr.lower()}",
         "chain": network,
         "dex": dex_id,
+        "category": CATEGORY_CLMM,
         "name": name,
         "token0": t0["symbol"],
         "token1": t1["symbol"],

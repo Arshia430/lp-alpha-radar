@@ -63,8 +63,17 @@
             <option value="avax">avax</option>
             <option value="sonic">sonic</option>
             <option value="unichain">unichain</option>
+            <option value="eth">eth</option>
+            <option value="optimism">optimism</option>
+            <option value="solana">solana</option>
           </select>
         </label>
+        <div class="flex flex-wrap gap-1 w-full" id="categoryPills">
+          <button type="button" data-cat="all" class="cat-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
+          <button type="button" data-cat="CLMM / DEX" class="cat-pill px-2 py-1 rounded border border-border">CLMM / DEX</button>
+          <button type="button" data-cat="Yield & Vaults" class="cat-pill px-2 py-1 rounded border border-border">Yield & Vaults</button>
+          <button type="button" data-cat="Lending & Stables" class="cat-pill px-2 py-1 rounded border border-border">Lending & Stables</button>
+        </div>
         <div class="flex flex-wrap gap-1 w-full" id="filterPills">
           <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
           <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat / Aerodrome</button>
@@ -178,6 +187,7 @@ let sortKey = 'alpha_score';
 let sortAsc = false;
 let scanMeta = {};
 let activePreset = 'all';
+let activeCategory = 'all';
 const LS_POS_KEY = 'lp-alpha-radar-positions-v2';
 
 const $ = (id) => document.getElementById(id);
@@ -287,6 +297,7 @@ function filteredPools() {
     if (activePreset === 'gems' && !p.is_hidden_gem) return false;
     if (activePreset === 'hedge' && !(p.hedge && p.hedge.hedgeable)) return false;
     if (activePreset === 'nofreeze' && p.freeze_risk) return false;
+    if (activeCategory !== 'all' && (p.category || 'CLMM / DEX') !== activeCategory) return false;
     if (activePreset === 'vfat' && !(p.vfat_supported || (p.dex||'').toLowerCase().includes('aerodrome'))) return false;
     if ($('fHideTraps').checked && p.trap_risk) return false;
     if (q && !(`${p.name} ${p.dex} ${p.chain}`.toLowerCase().includes(q))) return false;
@@ -310,8 +321,9 @@ function renderMobileCards() {
       <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span></div>
       <div class="text-slate-500">${esc(p.chain)} · ${esc(p.dex)} · TVL ${fmt(p.tvl_usd)}</div>
       <div>Net ${(p.net_apr||0).toFixed(1)}% · Eff ${(p.effective_apr||p.total_apr||0).toFixed(1)}%</div>
-      <div class="text-[10px]">${esc((p.risk_tags||[]).join(' '))}</div>
-      <div class="text-[10px]">${h.venue||''} ${h.ticker||''} ${(h.funding_apr||0).toFixed(1)}%</div>
+      <div class="text-[10px]">${esc(p.category||'')} · ${esc((p.risk_tags||[]).join(' '))}</div>
+      <div class="text-[10px] text-slate-400">${esc(p.optional_hedge||'No perp hedge (optional)')}</div>
+      ${p.direct_pool_url?`<a href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener" class="text-emerald-400">Open Pool ↗</a>`:''}
       <div class="flex flex-wrap gap-2 pt-1">
         <button class="text-cyan-400 m-copy">Copy</button>
         <button class="text-slate-300 m-contract">Contracts</button>
@@ -337,20 +349,18 @@ function renderPools() {
     tr.innerHTML = `
       <td class="p-2 font-bold ${p.alpha_score>=60?'text-cyan-300':''}">${p.alpha_score?.toFixed?.(0) ?? p.alpha_score}</td>
       <td class="p-2 min-w-[120px]">${gem}${esc(p.name)}<br/><span class="text-slate-500">${esc(p.dex)}</span></td>
-      <td class="p-2">${esc(p.chain)}</td>
+      <td class="p-2">${esc(p.chain)}<br/><span class="text-[10px] text-slate-500">${esc(p.category||'')}</span></td>
       <td class="p-2">${fmt(p.tvl_usd)}</td>
       <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
       <td class="p-2">${(p.fee_apr??0).toFixed(1)}%</td>
       <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
       <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
-      <td class="p-2">${h.venue||'—'}<br/>${h.ticker||''} ${(h.funding_apr??0).toFixed(1)}%</td>
+      <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
       <td class="p-2 text-[10px]"><code>${esc(addr)}</code>
         <button class="text-cyan-400 btn-copy-addr">Copy</button></td>
-      <td class="p-2 hidden md:table-cell text-[10px]">
-        ${linkBtn(p.explorer_url,'Exp')}
-        ${linkBtn(p.dexscreener_url,'DEX')}
-        ${linkBtn(p.geckoterminal_url,'GT')}
-        ${linkBtn(p.vfat_url,'vfat')}
+      <td class="p-2 text-[10px] space-y-1">
+        ${p.direct_pool_url?`<a class="text-emerald-400 font-semibold block" href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener">Open Pool ↗</a>`:''}
+        <span class="hidden md:inline">${linkBtn(p.dexscreener_url,'DS')}${linkBtn(p.explorer_url,'Exp')}</span>
       </td>
       <td class="p-2 text-[10px] text-amber-500/90">${esc(risk)}</td>
       <td class="p-2 space-y-1">
@@ -554,6 +564,12 @@ document.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
 });
 $('fHideTraps').addEventListener('change', renderPools);
 $('searchBox').addEventListener('input', renderPools);
+document.querySelectorAll('.cat-pill').forEach(btn => btn.onclick = () => {
+  activeCategory = btn.dataset.cat;
+  document.querySelectorAll('.cat-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
+  btn.classList.add('border-cyan-800','text-cyan-300');
+  renderPools();
+});
 document.querySelectorAll('.preset-pill').forEach(btn => btn.onclick = () => {
   activePreset = btn.dataset.preset;
   document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
@@ -562,11 +578,13 @@ document.querySelectorAll('.preset-pill').forEach(btn => btn.onclick = () => {
 });
 $('btnResetFilters').onclick = () => {
   activePreset = 'all';
+  activeCategory = 'all';
   $('fHideTraps').checked = true;
   $('searchBox').value = '';
   $('chainFilter').value = 'all';
-  document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
+  document.querySelectorAll('.preset-pill, .cat-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
   document.querySelector('[data-preset="all"]').classList.add('border-cyan-800','text-cyan-300');
+  document.querySelector('[data-cat="all"]').classList.add('border-cyan-800','text-cyan-300');
   loadScanner();
 };
 $('chainFilter').onchange = loadScanner;
