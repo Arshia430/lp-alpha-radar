@@ -1,0 +1,244 @@
+"""Merge sources, anti-trap engine, alpha scoring."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from app.clients import defillama, geckoterminal, perps
+from app.config import (
+    ALPHA_GEM_MIN,
+    EMERGING_CHAIN_BONUS,
+    FEE_APR_GEM_MIN,
+    GAMMA_DRAG,
+    TRAP_APR_MAX,
+    TRAP_FEE_APR_MIN,
+    TRAP_REWARD_APR_HIGH,
+    TRAP_TX_MIN,
+    TRAP_VOL_TVL_MAX,
+    TVL_GEM_MAX,
+    TVL_SWEET_HIGH,
+    TVL_SWEET_LOW,
+    TVL_TRAP_MIN,
+    is_decentral_stable,
+    is_freeze_stable,
+    is_stable,
+)
+from app.core.pool_intel import merge_pool_records
+from app.core.risk_engine import freeze_risk_tags, unverified_token_risk
+
+
+def _dedupe_key(p: dict[str, Any]) -> str:
+    addr = (p.get("pool_address") or "").lower()
+    if addr.startswith("0x"):
+        return f"{p.get('chain','')}:{addr}"
+    return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
+
+
+def merge_pools(gt: list[dict[str, Any]], ll: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for p in gt + ll:
+        key = _dedupe_key(p)
+        if key not in merged:
+            merged[key] = dict(p)
+            merged[key]["sources"] = [p.get("source")]
+        else:
+            merged[key] = merge_pool_records(merged[key], p)
+    return list(merged.values())
+
+
+def trap_reasons(p: dict[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    tvl = float(p.get("tvl_usd") or 0)
+    vol = float(p.get("vol_24h_usd") or 0)
+    fee_apr = float(p.get("fee_apr") or 0)
+    reward_apr = float(p.get("reward_apr") or 0)
+    total = fee_apr + reward_apr
+    if p.get("outlier"):
+        reasons.append("DefiLlama outlier flag")
+    if p.get("wash_trade_flag"):
+        reasons.append("Wash trade pattern (high tx, few unique wallets)")
+    uv, uv_reasons = unverified_token_risk(
+        p.get("token0_verified"),
+        p.get("token1_verified"),
+        str(p.get("token0_symbol") or p.get("token0") or ""),
+        str(p.get("token1_symbol") or p.get("token1") or ""),
+    )
+    if uv:
+        reasons.extend(uv_reasons)
+    if tvl < TVL_TRAP_MIN:
+        reasons.append(f"TVL ${tvl:,.0f} < $50k")
+    if total > TRAP_APR_MAX:
+        reasons.append(f"Total APR {total:.0f}% > 400% mirage trap")
+    if tvl > 0 and vol / tvl > TRAP_VOL_TVL_MAX:
+        reasons.append(f"Vol/TVL {vol/tvl:.1f}x > 12x wash/crisis")
+    tx = p.get("tx_24h")
+    if tx is not None and int(tx) < TRAP_TX_MIN:
+        reasons.append(f"tx_24h {tx} < 120")
+    if fee_apr < TRAP_FEE_APR_MIN and reward_apr > TRAP_REWARD_APR_HIGH:
+        reasons.append("Low fee APR + high reward APR (farm trap)")
+    return reasons
+
+
+def classify_pair(p: dict[str, Any]) -> dict[str, Any]:
+    t0 = p.get("token0_symbol") or p.get("token0") or ""
+    t1 = p.get("token1_symbol") or p.get("token1") or ""
+    tags: list[str] = []
+    if is_freeze_stable(t0) or is_freeze_stable(t1):
+        tags.append("[FREEZE RISK]")
+    if is_decentral_stable(t0) or is_decentral_stable(t1):
+        tags.append("[SAFE STABLE]")
+    vol0 = not is_stable(t0)
+    vol1 = not is_stable(t1)
+    if vol0 and vol1:
+        pair_type = "volatile_volatile"
+    elif vol0 or vol1:
+        pair_type = "volatile_stable"
+    else:
+        pair_type = "stable_stable"
+    hedge_sym = t0 if vol0 else (t1 if vol1 else None)
+    return {
+        "risk_tags": tags,
+        "pair_type": pair_type,
+        "hedge_symbol": hedge_sym,
+        "volatile_token0": vol0,
+        "volatile_token1": vol1,
+    }
+
+
+def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) -> float:
+    score = 50.0
+    chain = (p.get("chain") or "").lower()
+    if chain in EMERGING_CHAIN_BONUS or "hyper" in chain:
+        score += 12
+    tvl = float(p.get("tvl_usd") or 0)
+    if TVL_SWEET_LOW <= tvl <= TVL_SWEET_HIGH:
+        score += 15
+    vol = float(p.get("vol_24h_usd") or 0)
+    vol_tvl = vol / tvl if tvl > 0 else 0
+    if 0.5 <= vol_tvl <= 6.0:
+        score += 12
+    fee_apr = float(p.get("fee_apr") or 0)
+    if 25 <= fee_apr <= 250:
+        score += 10
+    if hedge.get("hedgeable"):
+        score += 10
+        if float(hedge.get("funding_apr") or 0) > 0:
+            score += 8
+    t0 = p.get("token0_symbol") or p.get("token0") or ""
+    t1 = p.get("token1_symbol") or p.get("token1") or ""
+    if is_decentral_stable(t0) or is_decentral_stable(t1):
+        score += 5
+    if meta.get("freeze_risk"):
+        score -= 15
+    if meta.get("unverified_token_risk"):
+        score -= 12
+    if meta.get("trap_risk"):
+        score -= 45
+    return max(0.0, min(100.0, score))
+
+
+def net_apr(p: dict[str, Any], hedge: dict[str, Any], pair_type: str) -> float:
+    fee = float(p.get("fee_apr") or 0)
+    funding = float(hedge.get("funding_apr") or 0)
+    ratio = 1.0 if pair_type != "stable_stable" else 0.0
+    drag = GAMMA_DRAG.get(pair_type, 0.09)
+    return fee + (funding * ratio) - (drag * 100)
+
+
+def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
+    cls = classify_pair(p)
+    reasons = trap_reasons(p)
+    trap = bool(reasons)
+    fr, fr_tags = freeze_risk_tags(
+        str(p.get("token0_symbol") or p.get("token0") or ""),
+        str(p.get("token1_symbol") or p.get("token1") or ""),
+    )
+    uvr, _ = unverified_token_risk(
+        p.get("token0_verified"),
+        p.get("token1_verified"),
+        str(p.get("token0_symbol") or p.get("token0") or ""),
+        str(p.get("token1_symbol") or p.get("token1") or ""),
+    )
+    meta = {"trap_risk": trap, "freeze_risk": fr, "unverified_token_risk": uvr}
+    score = alpha_score(p, hedge, meta)
+    fee_apr = float(p.get("fee_apr") or 0)
+    tvl = float(p.get("tvl_usd") or 0)
+    is_gem = (
+        not trap
+        and tvl <= TVL_GEM_MAX
+        and fee_apr >= FEE_APR_GEM_MIN
+        and score >= ALPHA_GEM_MIN
+    )
+    vol = float(p.get("vol_24h_usd") or 0)
+    vol_tvl = vol / tvl if tvl > 0 else 0.0
+    net = net_apr(p, hedge, cls["pair_type"])
+    risk_tags = list(cls["risk_tags"])
+    if uvr:
+        risk_tags.append("[UNVERIFIED]")
+    if p.get("wash_trade_flag"):
+        risk_tags.append("[WASH?]")
+    if p.get("is_new_pool"):
+        risk_tags.append("[NEW POOL]")
+    out = dict(p)
+    out.update(
+        {
+            "risk_tags": risk_tags,
+            "pair_type": cls["pair_type"],
+            "hedge_symbol": cls["hedge_symbol"],
+            "volatile_token0": cls["volatile_token0"],
+            "trap_risk": trap,
+            "trap_reasons": reasons,
+            "freeze_risk": fr,
+            "freeze_risk_tags": fr_tags,
+            "unverified_token_risk": uvr,
+            "alpha_score": round(score, 1),
+            "is_hidden_gem": is_gem,
+            "vol_tvl": round(vol_tvl, 2),
+            "net_apr": round(net, 2),
+            "hedge": hedge,
+            "total_apr": round(fee_apr + float(p.get("reward_apr") or 0), 2),
+        }
+    )
+    return out
+
+
+async def scan_all_with_status() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    await perps.refresh_perp_cache(force=True)
+    gt_task = geckoterminal.scan_geckoterminal()
+    ll_task = defillama.scan_defillama()
+    gt_res, ll_res = await asyncio.gather(gt_task, ll_task)
+    if isinstance(gt_res, tuple):
+        gt, gt_err = gt_res
+    else:
+        gt, gt_err = gt_res, None
+    if isinstance(ll_res, tuple):
+        ll, ll_err = ll_res
+    else:
+        ll, ll_err = ll_res, None
+    pools = merge_pools(gt, ll)
+    enriched: list[dict[str, Any]] = []
+    for p in pools:
+        cls = classify_pair(p)
+        p["volatile_token0"] = cls["volatile_token0"]
+        sym = cls.get("hedge_symbol") or p.get("token0")
+        hedge = perps.hedge_quote_for_token(str(sym or ""))
+        if not hedge["hedgeable"]:
+            t1 = p.get("token1")
+            if t1:
+                hedge = perps.hedge_quote_for_token(str(t1))
+        enriched.append(enrich_pool(p, hedge))
+    enriched.sort(key=lambda x: x.get("alpha_score", 0), reverse=True)
+    status = {
+        "geckoterminal": {"count": len(gt), "error": gt_err},
+        "defillama": {"count": len(ll), "error": ll_err},
+        **perps.perp_source_status(),
+    }
+    return enriched, status
+
+
+async def scan_all(chain: str | None = None) -> list[dict[str, Any]]:
+    pools, _ = await scan_all_with_status()
+    if chain and chain != "all":
+        pools = [p for p in pools if p.get("chain") == chain]
+    return pools

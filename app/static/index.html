@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>lp-alpha-radar</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            panel: '#0f1419',
+            border: '#1e293b',
+            accent: '#22d3ee',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body { background: #070b10; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .tab-active { border-bottom: 2px solid #22d3ee; color: #22d3ee; }
+    table th { position: sticky; top: 0; background: #0f1419; z-index: 1; }
+    .rtl { direction: rtl; }
+  </style>
+</head>
+<body class="min-h-screen">
+  <header class="border-b border-border bg-panel px-3 sm:px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+    <div>
+      <h1 class="text-base sm:text-lg text-accent font-bold tracking-tight">lp-alpha-radar</h1>
+      <p class="text-slate-500 text-[10px]">Quant DeFi terminal — in-dashboard alerts only</p>
+    </div>
+    <div class="flex flex-wrap items-center gap-2 text-[10px]">
+      <div id="sourceBadges" class="flex flex-wrap gap-1"></div>
+      <span id="refreshCountdown" class="text-slate-500">Next refresh: —</span>
+      <button id="btnForceRefresh" class="border border-cyan-800 px-2 py-1 rounded text-cyan-300 touch-manipulation">Force Refresh</button>
+      <button id="rtlToggle" class="border border-border px-2 py-1 rounded text-slate-400">RTL</button>
+      <div id="health" class="text-slate-500">…</div>
+    </div>
+  </header>
+
+  <nav class="flex flex-wrap gap-2 sm:gap-4 px-3 sm:px-4 border-b border-border bg-panel text-xs sm:text-sm">
+    <button data-tab="scanner" class="tab-btn py-2 tab-active">Hidden Alpha Scanner</button>
+    <button data-tab="calculator" class="tab-btn py-2 text-slate-400">Hedge &amp; Go/No-Go</button>
+    <button data-tab="positions" class="tab-btn py-2 text-slate-400">Active Positions Monitor</button>
+  </nav>
+
+  <main class="p-4 max-w-[1600px] mx-auto">
+    <!-- Tab 1 -->
+    <section id="tab-scanner" class="tab-panel">
+      <div class="flex flex-wrap gap-3 mb-3 items-end">
+        <label class="flex flex-col gap-1">
+          <span class="text-slate-500">Chain</span>
+          <select id="chainFilter" class="bg-panel border border-border rounded px-2 py-1">
+            <option value="all">All</option>
+            <option value="hyperevm">hyperevm</option>
+            <option value="base">base</option>
+            <option value="arbitrum">arbitrum</option>
+            <option value="avax">avax</option>
+            <option value="sonic">sonic</option>
+            <option value="unichain">unichain</option>
+          </select>
+        </label>
+        <label class="flex items-center gap-2"><input type="checkbox" id="fGems" /> Hidden Gems Only</label>
+        <label class="flex items-center gap-2"><input type="checkbox" id="fHedge" /> Hedgeable Only</label>
+        <label class="flex items-center gap-2"><input type="checkbox" id="fNoFreeze" /> No Freeze Risk</label>
+        <label class="flex items-center gap-2"><input type="checkbox" id="fHideTraps" checked /> Hide Traps</label>
+        <input id="searchBox" placeholder="Search pair / DEX" class="bg-panel border border-border rounded px-2 py-1 flex-1 min-w-[160px]" />
+        <button id="btnRefresh" class="bg-cyan-900/40 border border-cyan-700 px-3 py-1 rounded hover:bg-cyan-800/50">Refresh scan</button>
+      </div>
+      <div id="scanStatus" class="text-slate-500 mb-2"></div>
+      <div class="overflow-auto max-h-[70vh] border border-border rounded">
+        <table class="w-full text-left" id="poolTable">
+          <thead>
+            <tr class="text-slate-400 border-b border-border">
+              <th class="p-2 cursor-pointer" data-sort="alpha_score">Alpha</th>
+              <th class="p-2">Pair / DEX</th>
+              <th class="p-2">Chain</th>
+              <th class="p-2 cursor-pointer" data-sort="tvl_usd">TVL</th>
+              <th class="p-2">Vol / Vol·TVL</th>
+              <th class="p-2 cursor-pointer" data-sort="fee_apr">Fee APR</th>
+              <th class="p-2 cursor-pointer" data-sort="net_apr">Net APR</th>
+              <th class="p-2">Hedge / Funding</th>
+              <th class="p-2">Pool</th>
+              <th class="p-2 hidden md:table-cell">Links</th>
+              <th class="p-2">Risk</th>
+              <th class="p-2"></th>
+            </tr>
+          </thead>
+          <tbody id="poolBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 2 -->
+    <section id="tab-calculator" class="tab-panel hidden">
+      <div id="goBanner" class="hidden mb-4 p-4 rounded border text-center text-xl font-bold"></div>
+      <div class="grid md:grid-cols-2 gap-4 mb-4">
+        <div class="border border-border rounded p-3 space-y-2" id="calcMeta">
+          <p class="text-slate-500">Select a pool from Tab 1</p>
+        </div>
+        <div class="border border-border rounded p-3 space-y-2">
+          <label class="block">Mode
+            <select id="calcMode" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1">
+              <option value="volatile_stable">volatile_stable</option>
+              <option value="volatile_volatile">volatile_volatile</option>
+            </select>
+          </label>
+          <label class="block">Exempt token
+            <select id="calcExempt" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1">
+              <option value="none">none</option>
+              <option value="token0">token0</option>
+              <option value="token1">token1</option>
+            </select>
+          </label>
+          <label class="block">LP capital USD <input id="calcLp" type="number" value="10000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <label class="block">P_a (lower) <input id="calcPa" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <label class="block">P_b (upper) <input id="calcPb" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <label class="block">Portfolio total <input id="calcPort" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <label class="block">Free cash <input id="calcFree" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <label class="block">Open positions <input id="calcOpen" type="number" value="0" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <button id="btnCalc" class="w-full mt-2 bg-cyan-900/40 border border-cyan-700 py-2 rounded">Run Go/No-Go</button>
+          <button id="btnSave" class="w-full mt-2 bg-emerald-900/30 border border-emerald-700 py-2 rounded">Save to Active Monitor</button>
+        </div>
+      </div>
+      <div id="calcMetrics" class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4"></div>
+      <div id="calcWarnings" class="mb-2 text-amber-400"></div>
+      <div class="overflow-auto border border-border rounded">
+        <table class="w-full">
+          <thead><tr class="text-slate-400 border-b border-border">
+            <th class="p-2">Step</th><th class="p-2">Price</th><th class="p-2">Target short</th><th class="p-2">Δ units</th><th class="p-2">Action</th>
+          </tr></thead>
+          <tbody id="ladderBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 3 -->
+    <section id="tab-positions" class="tab-panel hidden">
+      <div class="flex flex-wrap justify-between gap-2 mb-3 items-center">
+        <span id="posStatus" class="text-slate-500"></span>
+        <div class="flex flex-wrap gap-2">
+          <button id="btnExport" class="border border-border px-3 py-2 rounded touch-manipulation">Export JSON</button>
+          <button id="btnImport" class="border border-border px-3 py-2 rounded touch-manipulation">Import JSON</button>
+          <input type="file" id="importFile" accept=".json" class="hidden" />
+          <button id="btnPosRefresh" class="border border-cyan-800 px-3 py-2 rounded touch-manipulation">Refresh live</button>
+        </div>
+      </div>
+      <div id="posCards" class="grid gap-3 md:grid-cols-2"></div>
+    </section>
+  </main>
+
+  <div id="contractModal" class="hidden fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-2">
+    <div class="bg-panel border border-border rounded w-full max-w-lg max-h-[90vh] overflow-y-auto p-4">
+      <div class="flex justify-between mb-3">
+        <h2 class="text-accent font-bold">Contract Inspector</h2>
+        <button id="modalClose" class="text-slate-400 px-2 text-lg">×</button>
+      </div>
+      <div id="modalBody" class="space-y-2 text-[11px]"></div>
+    </div>
+  </div>
+
+<script>
+let pools = [];
+let selectedPool = null;
+let sortKey = 'alpha_score';
+let sortAsc = false;
+let scanMeta = {};
+const LS_POS_KEY = 'lp-alpha-radar-positions-v1';
+
+const $ = (id) => document.getElementById(id);
+
+function truncAddr(a) {
+  if (!a || a.length < 12) return a || '—';
+  return a.slice(0,6) + '...' + a.slice(-4);
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); } catch { /* noop */ }
+}
+
+function linkBtn(href, label) {
+  if (!href) return '';
+  return `<a href="${esc(href)}" target="_blank" rel="noopener" class="text-cyan-500 underline mr-1">${label}</a>`;
+}
+
+function renderSourceBadges(status) {
+  const el = $('sourceBadges');
+  if (!status) { el.innerHTML = ''; return; }
+  const labels = { geckoterminal:'Gecko', defillama:'Llama', lighter:'Lighter', hyperliquid:'HL' };
+  el.innerHTML = Object.entries(labels).map(([k,lb]) => {
+    const row = status[k] || {};
+    const ok = !row.error;
+    const cls = ok ? 'border-emerald-800 text-emerald-400' : 'border-red-800 text-red-400';
+    return `<span class="px-1.5 py-0.5 border rounded ${cls}">${lb} ${row.count??0}</span>`;
+  }).join('');
+}
+
+function tickCountdown() {
+  const sec = scanMeta.next_refresh_in_seconds;
+  if (sec == null) { $('refreshCountdown').textContent = 'Next refresh: —'; return; }
+  const n = Math.max(0, Math.floor(sec - (Date.now() - (window._scanTick||Date.now()))/1000));
+  $('refreshCountdown').textContent = scanMeta.is_refreshing ? 'Refreshing…' : `Next refresh: ${n}s`;
+}
+
+function openContracts(p) {
+  const body = $('modalBody');
+  const t0v = p.token0_verified ? 'Verified' : 'Unverified';
+  const t1v = p.token1_verified ? 'Verified' : 'Unverified';
+  body.innerHTML = `
+    <p><b>Pool</b> <span class="text-slate-400">${esc(p.pool_address)}</span>
+      <button class="text-cyan-400 ml-1 btn-copy" data-v="${esc(p.pool_address)}">Copy</button>
+      ${linkBtn(p.explorer_url,'Explorer')}</p>
+    <p><b>Token0 ${esc(p.token0_symbol||p.token0)}</b> <span class="${p.token0_verified?'text-emerald-400':'text-red-400'}">${t0v}</span><br/>
+      ${esc(p.token0_address||'—')} · $${(p.token0_price_usd||0).toFixed(4)}
+      <button class="text-cyan-400 btn-copy" data-v="${esc(p.token0_address||'')}">Copy</button></p>
+    <p><b>Token1 ${esc(p.token1_symbol||p.token1)}</b> <span class="${p.token1_verified?'text-emerald-400':'text-red-400'}">${t1v}</span><br/>
+      ${esc(p.token1_address||'—')} · $${(p.token1_price_usd||0).toFixed(4)}
+      <button class="text-cyan-400 btn-copy" data-v="${esc(p.token1_address||'')}">Copy</button></p>
+    <p>Fee tier ${(p.fee_tier_pct??((p.fee_tier||0)*100)).toFixed(2)}% · Age ${(p.pool_age_days??'?')}d ${p.is_new_pool?'<span class="text-amber-400">NEW POOL</span>':''}</p>
+    <p>Buys ${p.buys_24h??'—'} / Sells ${p.sells_24h??'—'} · Buyers ${p.buyers_24h??'—'} / Sellers ${p.sellers_24h??'—'}</p>
+    <p>Wash trade: <b class="${p.wash_trade_flag?'text-red-400':'text-slate-400'}">${p.wash_trade_flag?'FLAGGED':'clear'}</b></p>
+    <p class="text-amber-500">Trap: ${esc((p.trap_reasons||[]).join('; ')||'none')}</p>
+    <p class="text-red-400/80">Freeze: ${esc((p.freeze_risk_tags||p.risk_tags||[]).join(' '))}</p>`;
+  body.querySelectorAll('.btn-copy').forEach(b => b.onclick = () => copyText(b.dataset.v));
+  $('contractModal').classList.remove('hidden');
+}
+
+async function checkHealth() {
+  try {
+    const r = await fetch('/api/health');
+    const j = await r.json();
+    $('health').textContent = j.status === 'ok' ? '● API online' : 'API issue';
+    $('health').className = 'text-[10px] text-emerald-500';
+  } catch {
+    $('health').textContent = '● offline';
+    $('health').className = 'text-[10px] text-red-500';
+  }
+}
+
+function fmt(n, d=1) {
+  if (n == null || isNaN(n)) return '—';
+  if (Math.abs(n) >= 1e6) return '$' + (n/1e6).toFixed(2) + 'M';
+  if (Math.abs(n) >= 1e3) return '$' + (n/1e3).toFixed(1) + 'K';
+  return Number(n).toFixed(d);
+}
+
+function filteredPools() {
+  const q = ($('searchBox').value || '').toLowerCase();
+  return pools.filter(p => {
+    if ($('fGems').checked && !p.is_hidden_gem) return false;
+    if ($('fHedge').checked && !(p.hedge && p.hedge.hedgeable)) return false;
+    if ($('fNoFreeze').checked && p.freeze_risk) return false;
+    if ($('fHideTraps').checked && p.trap_risk) return false;
+    if (q && !(`${p.name} ${p.dex} ${p.chain}`.toLowerCase().includes(q))) return false;
+    return true;
+  }).sort((a,b) => {
+    const va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
+    return sortAsc ? va - vb : vb - va;
+  });
+}
+
+function renderPools() {
+  const body = $('poolBody');
+  body.innerHTML = '';
+  for (const p of filteredPools()) {
+    const tr = document.createElement('tr');
+    tr.className = 'border-b border-border/50 hover:bg-slate-900/50';
+    const gem = p.is_hidden_gem ? '<span class="text-cyan-400">◆</span> ' : '';
+    const risk = [...(p.risk_tags||[]), ...(p.trap_risk?['TRAP']:[])].join(' ');
+    const h = p.hedge || {};
+    const addr = truncAddr(p.pool_address);
+    tr.innerHTML = `
+      <td class="p-2 font-bold ${p.alpha_score>=60?'text-cyan-300':''}">${p.alpha_score?.toFixed?.(0) ?? p.alpha_score}</td>
+      <td class="p-2 min-w-[120px]">${gem}${esc(p.name)}<br/><span class="text-slate-500">${esc(p.dex)}</span></td>
+      <td class="p-2">${esc(p.chain)}</td>
+      <td class="p-2">${fmt(p.tvl_usd)}</td>
+      <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
+      <td class="p-2">${(p.fee_apr??0).toFixed(1)}%</td>
+      <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
+      <td class="p-2">${h.venue||'—'}<br/>${h.ticker||''} ${(h.funding_apr??0).toFixed(1)}%</td>
+      <td class="p-2 text-[10px]"><code>${esc(addr)}</code>
+        <button class="text-cyan-400 btn-copy-addr">Copy</button></td>
+      <td class="p-2 hidden md:table-cell text-[10px]">
+        ${linkBtn(p.explorer_url,'Exp')}
+        ${linkBtn(p.dexscreener_url,'DEX')}
+        ${linkBtn(p.geckoterminal_url,'GT')}
+        ${linkBtn(p.vfat_url,'vfat')}
+      </td>
+      <td class="p-2 text-[10px] text-amber-500/90">${esc(risk)}</td>
+      <td class="p-2 space-y-1">
+        <button class="text-cyan-400 underline btn-hedge block touch-manipulation">Hedge</button>
+        <button class="text-slate-300 underline btn-contract block touch-manipulation">Contracts</button>
+      </td>`;
+    tr.querySelector('.btn-hedge').onclick = () => openCalculator(p);
+    tr.querySelector('.btn-contract').onclick = () => openContracts(p);
+    tr.querySelector('.btn-copy-addr').onclick = () => copyText(p.pool_address || '');
+    body.appendChild(tr);
+  }
+}
+
+function esc(s) { return (s??'').toString().replace(/</g,'&lt;'); }
+
+async function loadScanner() {
+  const chain = $('chainFilter').value;
+  try {
+    const r = await fetch(`/api/scanner/pools?chain=${encodeURIComponent(chain)}`);
+    const j = await r.json();
+    pools = j.pools || [];
+    scanMeta = j;
+    window._scanTick = Date.now();
+    renderSourceBadges(j.source_status);
+    $('scanStatus').textContent = `Cached ${pools.length} pools · updated ${j.last_updated_utc || '—'}`;
+    renderPools();
+    tickCountdown();
+  } catch (e) {
+    $('scanStatus').textContent = 'Scan failed: ' + e.message;
+  }
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
+  document.querySelectorAll('.tab-btn').forEach(el => { el.classList.remove('tab-active'); el.classList.add('text-slate-400'); });
+  $('tab-' + name).classList.remove('hidden');
+  document.querySelector(`[data-tab="${name}"]`).classList.add('tab-active');
+  document.querySelector(`[data-tab="${name}"]`).classList.remove('text-slate-400');
+  if (name === 'positions') loadPositions();
+}
+
+function openCalculator(p) {
+  selectedPool = p;
+  switchTab('calculator');
+  const mark = p.hedge?.mark_px || 3000;
+  $('calcMeta').innerHTML = `<div class="font-bold text-accent">${esc(p.name)}</div>
+    <div>${esc(p.chain)} · ${esc(p.dex)} · Fee ${(p.fee_apr||0).toFixed(1)}% · Net ${(p.net_apr||0).toFixed(1)}%</div>`;
+  $('calcPa').value = (mark * 0.85).toFixed(2);
+  $('calcPb').value = (mark * 1.15).toFixed(2);
+}
+
+async function runCalc() {
+  if (!selectedPool) { alert('Select a pool first'); return; }
+  const body = {
+    pool: selectedPool,
+    lp_capital_usd: +$('calcLp').value,
+    p_a: +$('calcPa').value,
+    p_b: +$('calcPb').value,
+    mode: $('calcMode').value,
+    exempt_token: $('calcExempt').value,
+    portfolio_total_usd: +$('calcPort').value,
+    free_cash_usd: +$('calcFree').value,
+    open_position_count: +$('calcOpen').value,
+    volatile_is_token0: selectedPool.volatile_token0 !== false,
+  };
+  const r = await fetch('/api/calculator/go-no-go', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+  const j = await r.json();
+  const ban = $('goBanner');
+  ban.classList.remove('hidden');
+  if (j.verdict === 'GO') {
+    ban.className = 'mb-4 p-4 rounded border border-emerald-600 bg-emerald-950/50 text-emerald-300 text-center text-xl font-bold';
+    ban.textContent = 'GO';
+  } else {
+    ban.className = 'mb-4 p-4 rounded border border-red-600 bg-red-950/50 text-red-300 text-center text-xl font-bold';
+    ban.textContent = 'NO-GO: ' + (j.violations||[]).join('; ');
+  }
+  $('calcWarnings').textContent = (j.warnings||[]).join(' · ');
+  const s = j.snapshot || {};
+  $('calcMetrics').innerHTML = ['short_units','short_usd','isolated_margin_usd','liquidation_price','delta_drift_pct','range_status'].map(k =>
+    `<div class="border border-border p-2 rounded"><span class="text-slate-500">${k}</span><br/>${typeof s[k]==='number'?s[k].toFixed(4):s[k]}</div>`).join('');
+  const lb = $('ladderBody');
+  lb.innerHTML = '';
+  (j.ladder||[]).forEach(row => {
+    const tr = document.createElement('tr');
+    tr.className = row.highlight ? 'bg-red-950/40 text-red-200' : 'border-b border-border/40';
+    tr.innerHTML = `<td class="p-2">${row.step}</td><td class="p-2">${row.price.toFixed(2)}</td><td class="p-2">${row.target_short_units.toFixed(6)}</td><td class="p-2">${row.delta_units.toFixed(6)}</td><td class="p-2">${esc(row.action)}</td>`;
+    lb.appendChild(tr);
+  });
+  window._lastCalc = { body, j };
+}
+
+async function savePosition() {
+  if (!selectedPool || !window._lastCalc) { alert('Run calculator first'); return; }
+  const body = window._lastCalc.body;
+  const j = window._lastCalc.j;
+  const quote = body.mode === 'volatile_volatile' ? (selectedPool.hedge?.ticker === 'ETH' ? 'ETH' : 'ETH') : 'USD';
+  const base = j.hedge?.ticker || '';
+  const payload = {
+    name: selectedPool.name,
+    pair: selectedPool.name,
+    chain: selectedPool.chain,
+    dex: selectedPool.dex,
+    mode: body.mode,
+    exempt_token: body.exempt_token,
+    lp_capital_usd: body.lp_capital_usd,
+    p_lower: body.p_a,
+    p_upper: body.p_b,
+    volatile_is_token0: body.volatile_is_token0,
+    current_short_units: j.snapshot?.short_units || 0,
+    hedge_ticker: base,
+    base_ticker: base,
+    quote_ticker: selectedPool.pair_type === 'volatile_volatile' ? 'ETH' : 'USD',
+    hedge_venue: j.hedge?.venue || '',
+    leverage: 10,
+    entry_price: j.snapshot?.range_status ? body.p_a : (j.hedge?.mark_px || 0),
+    portfolio_total_usd: body.portfolio_total_usd,
+  };
+  if (selectedPool.pair_type === 'volatile_volatile') {
+    const t1 = (selectedPool.token1_symbol || selectedPool.token1 || 'ETH').toUpperCase();
+    payload.quote_ticker = t1.includes('ETH') ? 'ETH' : (j.hedge?.ticker || 'USD');
+  }
+  await fetch('/api/positions', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+  mirrorPositionsLocal();
+  alert('Saved — see Active Positions Monitor');
+  switchTab('positions');
+}
+
+function mirrorPositionsLocal() {
+  fetch('/api/positions').then(r => r.json()).then(j => {
+    localStorage.setItem(LS_POS_KEY, JSON.stringify(j.positions || []));
+  });
+}
+
+async function loadPositions() {
+  $('posStatus').textContent = 'Loading…';
+  const r = await fetch('/api/positions');
+  const j = await r.json();
+  const cards = $('posCards');
+  cards.innerHTML = '';
+  let list = j.positions || [];
+  const cached = localStorage.getItem(LS_POS_KEY);
+  if (!list.length && cached) {
+    try { list = JSON.parse(cached); $('posStatus').textContent = `${list.length} from local backup`; }
+    catch { /* noop */ }
+  } else {
+    localStorage.setItem(LS_POS_KEY, JSON.stringify(list));
+  }
+  $('posStatus').textContent = `${list.length} position(s)`;
+  for (const p of list) {
+    const alerts = (p.alerts||[]).map(a => `<aside class="bg-red-900/40 border border-red-700 text-red-200 text-[10px] p-1 rounded">${esc(a)}</aside>`).join('');
+    const statusColor = p.range_status === 'OUT OF RANGE' ? 'text-red-400' : (p.range_status?.includes('NEAR') ? 'text-amber-400' : 'text-emerald-400');
+    const el = document.createElement('div');
+    el.className = 'border border-border rounded p-3 space-y-2';
+    const barPct = p.range_bar_pct != null ? p.range_bar_pct : Math.min(100, Math.max(0, ((p.mark_px - p.p_lower)/(p.p_upper - p.p_lower))*100));
+    el.innerHTML = `
+      <div class="flex justify-between">
+        <span class="font-bold">${esc(p.name)}</span>
+        <button data-id="${p.id}" class="text-red-400 text-[10px] btn-del">delete</button>
+      </div>
+      <div class="text-slate-500">${esc(p.chain)} · ${esc(p.pricing_mode||'usd')} ${esc(p.base_ticker||p.hedge_ticker||'')}/${esc(p.quote_ticker||'USD')}</div>
+      ${alerts}
+      <div class="${statusColor}">${esc(p.range_status)} · mark ${(p.mark_px||0).toFixed(2)}</div>
+      <div class="h-2 bg-slate-800 rounded relative"><div class="absolute h-2 bg-cyan-600 rounded" style="width:${barPct}%"></div></div>
+      <div class="grid grid-cols-2 gap-1 text-[10px]">
+        <div>Δ drift ${(p.delta_drift_pct||0).toFixed(2)}%</div>
+        <div>Funding ${(p.funding_apr||0).toFixed(1)}%</div>
+        <div>Target short ${(p.target_short_units||0).toFixed(4)}</div>
+        <div>${esc(p.rebalance_hint||'')}</div>
+      </div>`;
+    el.querySelector('.btn-del').onclick = async () => {
+      await fetch(`/api/positions/${p.id}`, { method:'DELETE' });
+      loadPositions();
+    };
+    cards.appendChild(el);
+  }
+}
+
+document.querySelectorAll('.tab-btn').forEach(btn => btn.onclick = () => switchTab(btn.dataset.tab));
+document.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
+  const k = th.dataset.sort;
+  if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = false; }
+  renderPools();
+});
+['fGems','fHedge','fNoFreeze','fHideTraps','searchBox'].forEach(id => {
+  $(id).addEventListener(id==='searchBox'?'input':'change', renderPools);
+});
+$('chainFilter').onchange = loadScanner;
+$('btnRefresh').onclick = loadScanner;
+$('btnForceRefresh').onclick = async () => { await fetch('/api/scanner/refresh', {method:'POST'}); setTimeout(loadScanner, 800); };
+$('modalClose').onclick = () => $('contractModal').classList.add('hidden');
+$('contractModal').onclick = (e) => { if (e.target.id==='contractModal') $('contractModal').classList.add('hidden'); };
+$('btnExport').onclick = () => {
+  const raw = localStorage.getItem(LS_POS_KEY) || '[]';
+  const blob = new Blob([raw], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'lp-alpha-positions.json';
+  a.click();
+};
+$('btnImport').onclick = () => $('importFile').click();
+$('importFile').onchange = async (e) => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const text = await f.text();
+  localStorage.setItem(LS_POS_KEY, text);
+  const arr = JSON.parse(text);
+  for (const row of arr) {
+    if (!row.id) {
+      await fetch('/api/positions', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(row) });
+    }
+  }
+  loadPositions();
+};
+setInterval(() => { tickCountdown(); }, 1000);
+$('btnCalc').onclick = runCalc;
+$('btnSave').onclick = savePosition;
+$('btnPosRefresh').onclick = loadPositions;
+
+$('rtlToggle').onclick = () => {
+  const html = document.documentElement;
+  const rtl = html.getAttribute('dir') === 'rtl';
+  html.setAttribute('dir', rtl ? 'ltr' : 'rtl');
+  document.body.classList.toggle('rtl', !rtl);
+};
+checkHealth();
+loadScanner();
+</script>
+</body>
+</html>

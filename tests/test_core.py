@@ -1,0 +1,172 @@
+"""Pytest suite for V3 math, risk, pool intel, API cache."""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.cache import SCAN_CACHE, cache_meta
+from app.core.pool_intel import (
+    dexscreener_url,
+    explorer_url,
+    geckoterminal_url,
+    live_ratio_price,
+    truncate_address,
+    wash_trade_flag,
+)
+from app.core.risk_engine import unverified_token_risk
+from app.core.v3_math import (
+    V3PositionInputs,
+    amount0_at_price,
+    build_rebalance_ladder,
+    compute_hedge_snapshot,
+    hedge_units,
+    liquidity_from_value,
+    range_status,
+    volatile_units_at_price,
+)
+from app.main import app
+from app.config import (
+    MAX_OPEN_POSITIONS,
+    MAX_PORTFOLIO_HEAT,
+    MAX_RISK_PER_TRADE,
+)
+from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go
+from app.positions_live import enrich_position
+from app.scanner import trap_reasons
+
+
+@pytest.fixture
+def v3_inputs() -> V3PositionInputs:
+    return V3PositionInputs(
+        lp_value_usd=10_000.0,
+        p_now=3000.0,
+        p_a=2500.0,
+        p_b=3500.0,
+        volatile_is_token0=True,
+        mode="volatile_stable",
+        exempt_token="none",
+    )
+
+
+def test_liquidity_positive(v3_inputs: V3PositionInputs) -> None:
+    L = liquidity_from_value(
+        v3_inputs.lp_value_usd, v3_inputs.p_now, v3_inputs.p_a, v3_inputs.p_b
+    )
+    assert L > 0
+
+
+def test_amount0_in_range(v3_inputs: V3PositionInputs) -> None:
+    L = liquidity_from_value(
+        v3_inputs.lp_value_usd, v3_inputs.p_now, v3_inputs.p_a, v3_inputs.p_b
+    )
+    x_mid = amount0_at_price(L, 3000.0, 2500.0, 3500.0)
+    x_high = amount0_at_price(L, 3500.0, 2500.0, 3500.0)
+    assert x_mid > 0
+    assert x_high == 0.0
+
+
+def test_volatile_volatile_exempt_token0() -> None:
+    assert hedge_units(1.5, "volatile_volatile", "token0", True) == 0.0
+    assert hedge_units(1.5, "volatile_volatile", "token1", True) == 1.5
+
+
+def test_emergency_reduce_only_at_pb(v3_inputs: V3PositionInputs) -> None:
+    ladder = build_rebalance_ladder(v3_inputs, steps=9)
+    assert ladder[-1].highlight and "EMERGENCY" in ladder[-1].action
+
+
+def test_explorer_and_dexscreener_urls() -> None:
+    addr = "0x1234567890123456789012345678901234567890"
+    assert explorer_url("base", addr) == f"https://basescan.org/address/{addr}"
+    assert dexscreener_url("avax", addr) == f"https://dexscreener.com/avalanche/{addr}"
+    assert geckoterminal_url("hyperevm", addr).endswith(addr)
+    assert truncate_address(addr) == "0x1234...7890"
+
+
+def test_wash_trade_and_unverified_trap() -> None:
+    assert wash_trade_flag(120, 80, 5, 4) is True
+    uvr, reasons = unverified_token_risk(False, True, "SCAM", "USDC")
+    assert uvr and reasons
+    pool = {
+        "wash_trade_flag": True,
+        "tvl_usd": 200_000,
+        "vol_24h_usd": 50_000,
+        "fee_apr": 40,
+        "reward_apr": 10,
+        "tx_24h": 500,
+        "token0_verified": False,
+        "token1_verified": True,
+        "token0_symbol": "SCAM",
+        "token1_symbol": "USDC",
+        "outlier": False,
+    }
+    reasons = trap_reasons(pool)
+    assert any("Wash" in r for r in reasons)
+    assert any("Unverified" in r for r in reasons)
+
+
+def test_ratio_priced_whype_ueth_range_and_drift() -> None:
+    import asyncio
+    hype_mark = 25.0
+    eth_mark = 2500.0
+    ratio = live_ratio_price(hype_mark, eth_mark)
+    assert math.isclose(ratio, 0.01, rel_tol=1e-6)
+    assert range_status(ratio, 0.008, 0.012) == "IN RANGE"
+    row = {
+        "lp_capital_usd": 10000,
+        "p_lower": 0.008,
+        "p_upper": 0.012,
+        "volatile_is_token0": True,
+        "mode": "volatile_volatile",
+        "exempt_token": "none",
+        "current_short_units": 0,
+        "leverage": 10,
+        "base_ticker": "HYPE",
+        "quote_ticker": "ETH",
+        "hedge_ticker": "HYPE",
+        "entry_price": ratio,
+    }
+
+    async def fake_mark(ticker: str):
+        if ticker == "HYPE":
+            return {"mark_px": hype_mark, "funding_apr": 5, "venue": "test", "hedgeable": True, "ticker": "HYPE"}
+        return {"mark_px": eth_mark, "funding_apr": 0, "venue": "test", "hedgeable": True, "ticker": "ETH"}
+
+    from app.clients import perps
+
+    perps.get_mark_funding = fake_mark  # type: ignore[method-assign]
+    live = asyncio.run(enrich_position(row))
+    assert live["pricing_mode"] == "ratio"
+    assert math.isclose(live["mark_px"], ratio, rel_tol=1e-6)
+    assert live["range_status"] == "IN RANGE"
+    assert live["delta_drift_pct"] >= 0
+
+
+def test_cached_scanner_and_health() -> None:
+    SCAN_CACHE["pools"] = [{"alpha_score": 80, "chain": "base", "name": "X/Y"}]
+    SCAN_CACHE["last_updated_utc"] = datetime.now(timezone.utc).isoformat()
+    with TestClient(app) as client:
+        h = client.get("/api/health")
+        assert h.status_code == 200
+        assert h.json()["status"] == "ok"
+        s = client.get("/api/scanner/pools")
+        assert s.status_code == 200
+        body = s.json()
+        assert "source_status" in body
+        assert "cache_age_seconds" in body
+        assert body["count"] >= 1
+
+
+def test_go_no_go_gates() -> None:
+    portfolio = PortfolioState(100_000.0, 0.02, 1, 75_000.0)
+    trade = TradeProposal(10_000, 2_000, 0.03, 0, 5000, 3500, "ETH", "USDC", 5)
+    assert evaluate_go_no_go(portfolio, trade).decision == "GO"
+    assert evaluate_go_no_go(portfolio, TradeProposal(10_000, 2_000, MAX_RISK_PER_TRADE + 0.01, 0, 5000, 3500, "ETH", "USDC", 5)).decision == "NO-GO"
+    assert evaluate_go_no_go(PortfolioState(100_000, MAX_PORTFOLIO_HEAT, 1, 75_000), trade).decision == "NO-GO"
+    assert evaluate_go_no_go(PortfolioState(100_000, 0.02, MAX_OPEN_POSITIONS, 75_000), trade).decision == "NO-GO"
+    assert evaluate_go_no_go(PortfolioState(100_000, 0.02, 1, 11_000), trade).decision == "NO-GO"
+    assert evaluate_go_no_go(portfolio, TradeProposal(10_000, 2_000, 0.03, 0, 3500, 3500, "ETH", "USDC", 5)).decision == "NO-GO"

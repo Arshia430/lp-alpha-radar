@@ -1,0 +1,70 @@
+"""Live enrichment for saved LP positions."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.clients import perps
+from app.config import DELTA_DRIFT_ALERT, FUNDING_WARN_APR
+from app.core.pool_intel import live_ratio_price
+from app.core import v3_math
+from app.core.v3_math import V3PositionInputs
+
+
+async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
+    base_ticker = row.get("base_ticker") or row.get("hedge_ticker") or "ETH"
+    quote_ticker = row.get("quote_ticker") or "USD"
+    mode = row.get("mode", "volatile_stable")
+    hedge = await perps.get_mark_funding(str(base_ticker))
+    base_mark = float(hedge.get("mark_px") or row.get("entry_price") or 0)
+    quote_mark = 1.0
+    if mode == "volatile_volatile" and quote_ticker != "USD":
+        q = await perps.get_mark_funding(str(quote_ticker))
+        quote_mark = float(q.get("mark_px") or 0)
+        p_now = live_ratio_price(base_mark, quote_mark, float(row.get("entry_price") or 0))
+        pricing_mode = "ratio"
+    else:
+        p_now = base_mark
+        pricing_mode = "usd"
+    inputs = V3PositionInputs(
+        lp_value_usd=float(row["lp_capital_usd"]),
+        p_now=p_now,
+        p_a=float(row["p_lower"]),
+        p_b=float(row["p_upper"]),
+        volatile_is_token0=bool(row.get("volatile_is_token0", True)),
+        mode=mode,  # type: ignore[arg-type]
+        exempt_token=row.get("exempt_token", "none"),  # type: ignore[arg-type]
+    )
+    snap = v3_math.compute_hedge_snapshot(
+        inputs, float(row.get("current_short_units") or 0), float(row.get("leverage") or 10)
+    )
+    status = v3_math.range_status(p_now, inputs.p_a, inputs.p_b)
+    funding = float(hedge.get("funding_apr") or 0)
+    alerts: list[str] = []
+    if status == "OUT OF RANGE":
+        alerts.append("OUT OF RANGE — rebalance LP or hedge")
+    if snap.delta_drift_pct > DELTA_DRIFT_ALERT:
+        alerts.append(f"Delta drift {snap.delta_drift_pct:.1f}% > {DELTA_DRIFT_ALERT}%")
+    if funding < FUNDING_WARN_APR:
+        alerts.append(f"Funding {funding:.1f}% APR — short pays heavily")
+    ladder = v3_math.build_rebalance_ladder(inputs, float(row.get("leverage") or 10))
+    next_step = ladder[-2] if len(ladder) >= 2 else None
+    inst = next_step.action if next_step else "Monitor"
+    span = inputs.p_b - inputs.p_a
+    bar_pct = ((p_now - inputs.p_a) / span * 100) if span > 0 else 50.0
+    return {
+        **row,
+        "mark_px": p_now,
+        "base_mark": base_mark,
+        "quote_mark": quote_mark,
+        "pricing_mode": pricing_mode,
+        "funding_apr": funding,
+        "range_status": status,
+        "delta_drift_pct": snap.delta_drift_pct,
+        "target_short_units": snap.short_units,
+        "rebalance_hint": inst,
+        "alerts": alerts,
+        "range_bar_pct": max(0.0, min(100.0, bar_pct)),
+        "dist_to_lower_pct": abs(p_now - inputs.p_a) / p_now * 100 if p_now else 0,
+        "dist_to_upper_pct": abs(inputs.p_b - p_now) / p_now * 100 if p_now else 0,
+    }

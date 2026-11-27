@@ -1,0 +1,259 @@
+"""FastAPI app: API routes + static dashboard."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+load_dotenv()
+
+from app import database
+from app.cache import REFRESH_INTERVAL_SEC, cache_meta, get_cached_pools, run_full_scan, trigger_refresh
+from app.clients import perps
+from app.clients.http_client import close_client
+from app.config import ISOLATED_LEVERAGE
+from app.core import v3_math
+from app.core.pool_intel import infer_quote_ticker
+from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go
+from app.core.v3_math import V3PositionInputs
+from app.positions_live import enrich_position
+
+logging.basicConfig(level=logging.INFO)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_bg_task: asyncio.Task[None] | None = None
+
+
+async def _refresh_loop() -> None:
+    await run_full_scan()
+    while True:
+        await asyncio.sleep(REFRESH_INTERVAL_SEC)
+        await run_full_scan()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _bg_task
+    database.init_db()
+    _bg_task = asyncio.create_task(_refresh_loop())
+    yield
+    if _bg_task:
+        _bg_task.cancel()
+        try:
+            await _bg_task
+        except asyncio.CancelledError:
+            pass
+    await close_client()
+
+
+app = FastAPI(title="lp-alpha-radar", version="1.1.0", lifespan=lifespan)
+
+
+@app.get("/")
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+class GoNoGoBody(BaseModel):
+    pool: dict[str, Any] = Field(default_factory=dict)
+    portfolio_total_usd: float = 100_000.0
+    free_cash_usd: float = 100_000.0
+    existing_heat: float = 0.0
+    open_position_count: int = 0
+    lp_capital_usd: float = 10_000.0
+    p_now: float = 3000.0
+    p_a: float = 2500.0
+    p_b: float = 3500.0
+    mode: str = "volatile_stable"
+    exempt_token: str = "none"
+    volatile_is_token0: bool = True
+    current_short_units: float = 0.0
+    leverage: float = ISOLATED_LEVERAGE
+
+
+class PositionBody(BaseModel):
+    name: str
+    pair: str = ""
+    chain: str = ""
+    dex: str = ""
+    mode: str = "volatile_stable"
+    exempt_token: str = "none"
+    lp_capital_usd: float
+    p_lower: float
+    p_upper: float
+    volatile_is_token0: bool = True
+    current_short_units: float = 0.0
+    hedge_ticker: str = ""
+    base_ticker: str = ""
+    quote_ticker: str = "USD"
+    hedge_venue: str = ""
+    leverage: float = ISOLATED_LEVERAGE
+    entry_price: float = 0.0
+    portfolio_total_usd: float = 100_000.0
+
+
+@app.get("/api/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/scanner/pools")
+async def api_scanner_pools(chain: str = "all") -> dict[str, Any]:
+    pools = get_cached_pools(chain if chain != "all" else None)
+    meta = cache_meta()
+    return {
+        "pools": pools,
+        "count": len(pools),
+        **meta,
+    }
+
+
+@app.post("/api/scanner/refresh")
+async def api_scanner_refresh() -> dict[str, Any]:
+    started = await trigger_refresh()
+    meta = cache_meta()
+    return {"started": started, **meta}
+
+
+@app.get("/api/perps/{ticker}")
+async def api_perps(ticker: str) -> dict[str, Any]:
+    return await perps.get_mark_funding(ticker)
+
+
+@app.post("/api/calculator/go-no-go")
+async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
+    pool = body.pool
+    sym = pool.get("hedge_symbol") or pool.get("token0") or "ETH"
+    hedge = await perps.get_mark_funding(str(sym))
+    p_now = body.p_now or float(hedge.get("mark_px") or 0) or 1.0
+    inputs = V3PositionInputs(
+        lp_value_usd=body.lp_capital_usd,
+        p_now=p_now,
+        p_a=body.p_a,
+        p_b=body.p_b,
+        volatile_is_token0=body.volatile_is_token0,
+        mode=body.mode,  # type: ignore[arg-type]
+        exempt_token=body.exempt_token,  # type: ignore[arg-type]
+    )
+    snap = v3_math.compute_hedge_snapshot(inputs, body.current_short_units, body.leverage)
+    ladder = v3_math.build_rebalance_ladder(inputs, body.leverage)
+    exempt_usd = 0.0
+    if body.mode == "volatile_volatile" and body.exempt_token != "none":
+        exempt_usd = snap.volatile_units * p_now - snap.short_usd
+        if exempt_usd < 0:
+            exempt_usd = 0.0
+    proposal = TradeProposal(
+        lp_capital_usd=body.lp_capital_usd,
+        perp_margin_usd=snap.isolated_margin_usd,
+        trade_risk_pct=(
+            (body.lp_capital_usd + snap.isolated_margin_usd) / body.portfolio_total_usd
+            if body.portfolio_total_usd
+            else 0
+        ),
+        unhedged_exempt_usd=exempt_usd,
+        short_liquidation_price=snap.liquidation_price,
+        p_b=body.p_b,
+        pool_token0=str(pool.get("token0_symbol") or pool.get("token0", "")),
+        pool_token1=str(pool.get("token1_symbol") or pool.get("token1", "")),
+        funding_apr=float(hedge.get("funding_apr") or 0),
+    )
+    verdict = evaluate_go_no_go(
+        PortfolioState(
+            total_portfolio_usd=body.portfolio_total_usd,
+            existing_heat=body.existing_heat,
+            open_position_count=body.open_position_count,
+            free_cash_usd=body.free_cash_usd,
+        ),
+        proposal,
+    )
+    return {
+        "verdict": verdict.decision,
+        "violations": verdict.violations,
+        "warnings": verdict.warnings,
+        "freeze_risk": verdict.freeze_risk,
+        "hedge": hedge,
+        "snapshot": {
+            "liquidity": snap.liquidity,
+            "volatile_units": snap.volatile_units,
+            "short_units": snap.short_units,
+            "short_usd": snap.short_usd,
+            "isolated_margin_usd": snap.isolated_margin_usd,
+            "liquidation_price": snap.liquidation_price,
+            "delta_drift_pct": snap.delta_drift_pct,
+            "range_status": v3_math.range_status(p_now, body.p_a, body.p_b),
+        },
+        "ladder": [
+            {
+                "step": s.step,
+                "price": s.price,
+                "target_short_units": s.target_short_units,
+                "delta_units": s.delta_units,
+                "action": s.action,
+                "highlight": s.highlight,
+            }
+            for s in ladder
+        ],
+    }
+
+
+@app.get("/api/positions")
+async def api_positions_list() -> dict[str, Any]:
+    rows = database.list_positions()
+    await perps.refresh_perp_cache()
+    live = [await enrich_position(r) for r in rows]
+    return {"positions": live}
+
+
+@app.post("/api/positions")
+async def api_positions_create(body: PositionBody) -> dict[str, Any]:
+    base = body.base_ticker or body.hedge_ticker
+    parts = body.pair.replace("-", "/").split("/")
+    t0 = parts[0].strip() if parts else ""
+    t1 = parts[1].strip() if len(parts) > 1 else ""
+    pair_type = "volatile_volatile" if body.mode == "volatile_volatile" else "volatile_stable"
+    quote = body.quote_ticker or infer_quote_ticker(t0, t1, pair_type)
+    row = database.PositionRow(
+        id=None,
+        name=body.name,
+        pair=body.pair,
+        chain=body.chain,
+        dex=body.dex,
+        mode=body.mode,
+        exempt_token=body.exempt_token,
+        lp_capital_usd=body.lp_capital_usd,
+        p_lower=body.p_lower,
+        p_upper=body.p_upper,
+        volatile_is_token0=body.volatile_is_token0,
+        current_short_units=body.current_short_units,
+        hedge_ticker=body.hedge_ticker or base,
+        base_ticker=base,
+        quote_ticker=quote,
+        hedge_venue=body.hedge_venue,
+        leverage=body.leverage,
+        entry_price=body.entry_price,
+        portfolio_total_usd=body.portfolio_total_usd,
+    )
+    pid = database.insert_position(row)
+    return {"id": pid, "ok": True}
+
+
+@app.delete("/api/positions/{position_id}")
+async def api_positions_delete(position_id: int) -> dict[str, Any]:
+    ok = database.delete_position(position_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Position not found")
+    return {"ok": True}
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
