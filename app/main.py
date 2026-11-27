@@ -81,6 +81,17 @@ class GoNoGoBody(BaseModel):
     leverage: float = ISOLATED_LEVERAGE
 
 
+class PositionUpdateBody(BaseModel):
+    lp_capital_usd: float | None = None
+    p_lower: float | None = None
+    p_upper: float | None = None
+    current_short_units: float | None = None
+    leverage: float | None = None
+    quote_ticker: str | None = None
+    base_ticker: str | None = None
+    hedge_ticker: str | None = None
+
+
 class PositionBody(BaseModel):
     name: str
     pair: str = ""
@@ -120,9 +131,9 @@ async def api_scanner_pools(chain: str = "all") -> dict[str, Any]:
 
 @app.post("/api/scanner/refresh")
 async def api_scanner_refresh() -> dict[str, Any]:
-    started = await trigger_refresh()
+    result = await trigger_refresh()
     meta = cache_meta()
-    return {"started": started, **meta}
+    return {**result, **meta}
 
 
 @app.get("/api/perps/{ticker}")
@@ -245,6 +256,17 @@ async def api_positions_create(body: PositionBody) -> dict[str, Any]:
     )
     pid = database.insert_position(row)
     return {"id": pid, "ok": True}
+
+
+@app.put("/api/positions/{position_id}")
+async def api_positions_update(position_id: int, body: PositionUpdateBody) -> dict[str, Any]:
+    payload = body.model_dump(exclude_none=True)
+    if not payload:
+        raise HTTPException(status_code=400, detail="No fields to update")
+    ok = database.update_position(position_id, payload)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Position not found")
+    return {"ok": True, "id": position_id}
 
 
 @app.delete("/api/positions/{position_id}")

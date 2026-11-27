@@ -6,7 +6,13 @@ import re
 from typing import Any
 
 from app.clients.http_client import safe_get_json_detail
-from app.config import CLMM_PROJECT_KEYWORDS, DEFILLAMA_CHAIN_NAMES, parse_fee_tier_from_name
+from app.config import (
+    CLMM_PROJECT_KEYWORDS,
+    DEFILLAMA_CHAIN_NAMES,
+    is_ve33_dex,
+    is_vfat_supported_dex,
+    parse_fee_tier_from_name,
+)
 from app.core.pool_intel import explorer_url
 
 YIELDS_URL = "https://yields.llama.fi/pools"
@@ -127,7 +133,10 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
                 "total_apy": apy,
                 "outlier": bool(p.get("outlier")),
                 "explorer_url": explorer_url(chain_slug, pool_addr) if pool_addr.startswith("0x") else None,
-                "vfat_url": "https://vfat.io/yield",
+                "effective_apr": apy_base + apy_reward,
+                "is_ve33_dex": is_ve33_dex(project, project, symbol),
+                "vfat_supported": is_vfat_supported_dex(project, project, symbol),
+                "vfat_url": f"https://vfat.io/yield?search={symbol.replace(' ', '%20')}",
             }
         )
     _last_scan_count = len(pools)

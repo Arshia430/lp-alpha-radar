@@ -26,7 +26,9 @@
     .rtl { direction: rtl; }
   </style>
 </head>
-<body class="min-h-screen">
+<body class="min-h-screen pb-16">
+  <div id="wakeBanner" class="hidden bg-amber-950/80 border-b border-amber-700 text-amber-200 text-center text-[11px] py-2 px-3"></div>
+  <div id="toast" class="hidden fixed bottom-4 right-4 z-[60] px-4 py-2 rounded border text-xs shadow-lg max-w-[90vw]"></div>
   <header class="border-b border-border bg-panel px-3 sm:px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
     <div>
       <h1 class="text-base sm:text-lg text-accent font-bold tracking-tight">lp-alpha-radar</h1>
@@ -63,15 +65,21 @@
             <option value="unichain">unichain</option>
           </select>
         </label>
-        <label class="flex items-center gap-2"><input type="checkbox" id="fGems" /> Hidden Gems Only</label>
-        <label class="flex items-center gap-2"><input type="checkbox" id="fHedge" /> Hedgeable Only</label>
-        <label class="flex items-center gap-2"><input type="checkbox" id="fNoFreeze" /> No Freeze Risk</label>
+        <div class="flex flex-wrap gap-1 w-full" id="filterPills">
+          <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
+          <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat / Aerodrome</button>
+          <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Hidden Gems</button>
+          <button type="button" data-preset="hedge" class="preset-pill px-2 py-1 rounded border border-border">Lighter/HL Hedgeable</button>
+          <button type="button" data-preset="nofreeze" class="preset-pill px-2 py-1 rounded border border-border">Zero Freeze Risk</button>
+          <button type="button" id="btnResetFilters" class="px-2 py-1 rounded border border-slate-600 text-slate-400">Reset Filters</button>
+        </div>
         <label class="flex items-center gap-2"><input type="checkbox" id="fHideTraps" checked /> Hide Traps</label>
         <input id="searchBox" placeholder="Search pair / DEX" class="bg-panel border border-border rounded px-2 py-1 flex-1 min-w-[160px]" />
         <button id="btnRefresh" class="bg-cyan-900/40 border border-cyan-700 px-3 py-1 rounded hover:bg-cyan-800/50">Refresh scan</button>
       </div>
       <div id="scanStatus" class="text-slate-500 mb-2"></div>
-      <div class="overflow-auto max-h-[70vh] border border-border rounded">
+      <div id="mobilePoolCards" class="md:hidden space-y-2 max-h-[70vh] overflow-auto"></div>
+      <div class="hidden md:block overflow-auto max-h-[70vh] border border-border rounded">
         <table class="w-full text-left" id="poolTable">
           <thead>
             <tr class="text-slate-400 border-b border-border">
@@ -81,6 +89,7 @@
               <th class="p-2 cursor-pointer" data-sort="tvl_usd">TVL</th>
               <th class="p-2">Vol / Vol·TVL</th>
               <th class="p-2 cursor-pointer" data-sort="fee_apr">Fee APR</th>
+              <th class="p-2 cursor-pointer" data-sort="fee_reward_apr">Fee+Reward</th>
               <th class="p-2 cursor-pointer" data-sort="net_apr">Net APR</th>
               <th class="p-2">Hedge / Funding</th>
               <th class="p-2">Pool</th>
@@ -168,7 +177,8 @@ let selectedPool = null;
 let sortKey = 'alpha_score';
 let sortAsc = false;
 let scanMeta = {};
-const LS_POS_KEY = 'lp-alpha-radar-positions-v1';
+let activePreset = 'all';
+const LS_POS_KEY = 'lp-alpha-radar-positions-v2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -177,8 +187,32 @@ function truncAddr(a) {
   return a.slice(0,6) + '...' + a.slice(-4);
 }
 
+function showToast(msg, ok=true) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = `fixed bottom-4 right-4 z-[60] px-4 py-2 rounded border text-xs shadow-lg max-w-[90vw] ${ok?'border-emerald-700 bg-emerald-950 text-emerald-200':'border-red-700 bg-red-950 text-red-200'}`;
+  t.classList.remove('hidden');
+  setTimeout(() => t.classList.add('hidden'), 3200);
+}
+
 async function copyText(t) {
-  try { await navigator.clipboard.writeText(t); } catch { /* noop */ }
+  if (!t) return;
+  try { await navigator.clipboard.writeText(t); showToast('Copied to clipboard'); } catch { showToast('Copy failed', false); }
+}
+
+async function fetchWithRetry(url, opts={}, attempts=12, intervalMs=4000) {
+  const banner = $('wakeBanner');
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const r = await fetch(url, opts);
+      if (r.ok) { banner.classList.add('hidden'); return r; }
+    } catch { /* retry */ }
+    banner.classList.remove('hidden');
+    banner.textContent = `Waking up Render server... attempt ${i}/${attempts}`;
+    await new Promise(res => setTimeout(res, intervalMs));
+  }
+  banner.textContent = 'Server unavailable after retries';
+  throw new Error('wake timeout');
 }
 
 function linkBtn(href, label) {
@@ -189,7 +223,7 @@ function linkBtn(href, label) {
 function renderSourceBadges(status) {
   const el = $('sourceBadges');
   if (!status) { el.innerHTML = ''; return; }
-  const labels = { geckoterminal:'Gecko', defillama:'Llama', lighter:'Lighter', hyperliquid:'HL' };
+  const labels = { geckoterminal:'Gecko', defillama:'Llama', vfat:'vfat', lighter:'Lighter', hyperliquid:'HL' };
   el.innerHTML = Object.entries(labels).map(([k,lb]) => {
     const row = status[k] || {};
     const ok = !row.error;
@@ -250,16 +284,44 @@ function fmt(n, d=1) {
 function filteredPools() {
   const q = ($('searchBox').value || '').toLowerCase();
   return pools.filter(p => {
-    if ($('fGems').checked && !p.is_hidden_gem) return false;
-    if ($('fHedge').checked && !(p.hedge && p.hedge.hedgeable)) return false;
-    if ($('fNoFreeze').checked && p.freeze_risk) return false;
+    if (activePreset === 'gems' && !p.is_hidden_gem) return false;
+    if (activePreset === 'hedge' && !(p.hedge && p.hedge.hedgeable)) return false;
+    if (activePreset === 'nofreeze' && p.freeze_risk) return false;
+    if (activePreset === 'vfat' && !(p.vfat_supported || (p.dex||'').toLowerCase().includes('aerodrome'))) return false;
     if ($('fHideTraps').checked && p.trap_risk) return false;
     if (q && !(`${p.name} ${p.dex} ${p.chain}`.toLowerCase().includes(q))) return false;
     return true;
   }).sort((a,b) => {
-    const va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
+    let va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
+    if (sortKey === 'fee_reward_apr') { va = a.fee_reward_apr ?? (a.fee_apr||0)+(a.reward_apr||0); vb = b.fee_reward_apr ?? (b.fee_apr||0)+(b.reward_apr||0); }
     return sortAsc ? va - vb : vb - va;
   });
+}
+
+function renderMobileCards() {
+  const wrap = $('mobilePoolCards');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+  for (const p of filteredPools()) {
+    const h = p.hedge || {};
+    const card = document.createElement('div');
+    card.className = 'border border-border rounded p-3 space-y-1';
+    card.innerHTML = `
+      <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span></div>
+      <div class="text-slate-500">${esc(p.chain)} · ${esc(p.dex)} · TVL ${fmt(p.tvl_usd)}</div>
+      <div>Net ${(p.net_apr||0).toFixed(1)}% · Eff ${(p.effective_apr||p.total_apr||0).toFixed(1)}%</div>
+      <div class="text-[10px]">${esc((p.risk_tags||[]).join(' '))}</div>
+      <div class="text-[10px]">${h.venue||''} ${h.ticker||''} ${(h.funding_apr||0).toFixed(1)}%</div>
+      <div class="flex flex-wrap gap-2 pt-1">
+        <button class="text-cyan-400 m-copy">Copy</button>
+        <button class="text-slate-300 m-contract">Contracts</button>
+        <button class="text-cyan-400 m-hedge">Hedge</button>
+      </div>`;
+    card.querySelector('.m-copy').onclick = () => copyText(p.pool_address);
+    card.querySelector('.m-contract').onclick = () => openContracts(p);
+    card.querySelector('.m-hedge').onclick = () => openCalculator(p);
+    wrap.appendChild(card);
+  }
 }
 
 function renderPools() {
@@ -279,6 +341,7 @@ function renderPools() {
       <td class="p-2">${fmt(p.tvl_usd)}</td>
       <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
       <td class="p-2">${(p.fee_apr??0).toFixed(1)}%</td>
+      <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
       <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
       <td class="p-2">${h.venue||'—'}<br/>${h.ticker||''} ${(h.funding_apr??0).toFixed(1)}%</td>
       <td class="p-2 text-[10px]"><code>${esc(addr)}</code>
@@ -299,6 +362,7 @@ function renderPools() {
     tr.querySelector('.btn-copy-addr').onclick = () => copyText(p.pool_address || '');
     body.appendChild(tr);
   }
+  renderMobileCards();
 }
 
 function esc(s) { return (s??'').toString().replace(/</g,'&lt;'); }
@@ -306,7 +370,7 @@ function esc(s) { return (s??'').toString().replace(/</g,'&lt;'); }
 async function loadScanner() {
   const chain = $('chainFilter').value;
   try {
-    const r = await fetch(`/api/scanner/pools?chain=${encodeURIComponent(chain)}`);
+    const r = await fetchWithRetry(`/api/scanner/pools?chain=${encodeURIComponent(chain)}`);
     const j = await r.json();
     pools = j.pools || [];
     scanMeta = j;
@@ -423,7 +487,7 @@ function mirrorPositionsLocal() {
 
 async function loadPositions() {
   $('posStatus').textContent = 'Loading…';
-  const r = await fetch('/api/positions');
+  const r = await fetchWithRetry('/api/positions');
   const j = await r.json();
   const cards = $('posCards');
   cards.innerHTML = '';
@@ -445,7 +509,10 @@ async function loadPositions() {
     el.innerHTML = `
       <div class="flex justify-between">
         <span class="font-bold">${esc(p.name)}</span>
-        <button data-id="${p.id}" class="text-red-400 text-[10px] btn-del">delete</button>
+        <div class="flex gap-2">
+          <button data-id="${p.id}" class="text-cyan-400 text-[10px] btn-edit">edit</button>
+          <button data-id="${p.id}" class="text-red-400 text-[10px] btn-del">delete</button>
+        </div>
       </div>
       <div class="text-slate-500">${esc(p.chain)} · ${esc(p.pricing_mode||'usd')} ${esc(p.base_ticker||p.hedge_ticker||'')}/${esc(p.quote_ticker||'USD')}</div>
       ${alerts}
@@ -457,8 +524,22 @@ async function loadPositions() {
         <div>Target short ${(p.target_short_units||0).toFixed(4)}</div>
         <div>${esc(p.rebalance_hint||'')}</div>
       </div>`;
+    el.querySelector('.btn-edit').onclick = async () => {
+      const cap = prompt('LP capital USD', p.lp_capital_usd); if (cap===null) return;
+      const pl = prompt('P lower', p.p_lower); if (pl===null) return;
+      const pu = prompt('P upper', p.p_upper); if (pu===null) return;
+      const sh = prompt('Current short units', p.current_short_units); if (sh===null) return;
+      const lev = prompt('Leverage', p.leverage); if (lev===null) return;
+      const qt = prompt('Quote ticker', p.quote_ticker||'USD'); if (qt===null) return;
+      const body = { lp_capital_usd:+cap, p_lower:+pl, p_upper:+pu, current_short_units:+sh, leverage:+lev, quote_ticker:qt };
+      await fetch(`/api/positions/${p.id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      mirrorPositionsLocal();
+      showToast('Position updated');
+      loadPositions();
+    };
     el.querySelector('.btn-del').onclick = async () => {
       await fetch(`/api/positions/${p.id}`, { method:'DELETE' });
+      mirrorPositionsLocal();
       loadPositions();
     };
     cards.appendChild(el);
@@ -471,12 +552,55 @@ document.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
   if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = false; }
   renderPools();
 });
-['fGems','fHedge','fNoFreeze','fHideTraps','searchBox'].forEach(id => {
-  $(id).addEventListener(id==='searchBox'?'input':'change', renderPools);
+$('fHideTraps').addEventListener('change', renderPools);
+$('searchBox').addEventListener('input', renderPools);
+document.querySelectorAll('.preset-pill').forEach(btn => btn.onclick = () => {
+  activePreset = btn.dataset.preset;
+  document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
+  btn.classList.add('border-cyan-800','text-cyan-300');
+  renderPools();
 });
+$('btnResetFilters').onclick = () => {
+  activePreset = 'all';
+  $('fHideTraps').checked = true;
+  $('searchBox').value = '';
+  $('chainFilter').value = 'all';
+  document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
+  document.querySelector('[data-preset="all"]').classList.add('border-cyan-800','text-cyan-300');
+  loadScanner();
+};
 $('chainFilter').onchange = loadScanner;
 $('btnRefresh').onclick = loadScanner;
-$('btnForceRefresh').onclick = async () => { await fetch('/api/scanner/refresh', {method:'POST'}); setTimeout(loadScanner, 800); };
+async function forceRefreshScan() {
+  const btn = $('btnForceRefresh');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="inline-block animate-pulse">⟳ Scanning live sources...</span>';
+  try {
+    const res = await fetch('/api/scanner/refresh', {method:'POST'});
+    if (!res.ok) throw new Error('refresh failed');
+    const deadline = Date.now() + 60000;
+    while (Date.now() < deadline) {
+      const meta = await (await fetch(`/api/scanner/pools?chain=${encodeURIComponent($('chainFilter').value)}`)).json();
+      scanMeta = meta;
+      renderSourceBadges(meta.source_status);
+      if (!meta.is_refreshing) {
+        pools = meta.pools || [];
+        renderPools();
+        $('scanStatus').textContent = `Cached ${pools.length} pools · updated ${meta.last_updated_utc || '—'}`;
+        showToast(`Scan complete: ${pools.length} pools updated`);
+        break;
+      }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  } catch (e) {
+    showToast(e.message || 'Scan failed', false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+}
+$('btnForceRefresh').onclick = forceRefreshScan;
 $('modalClose').onclick = () => $('contractModal').classList.add('hidden');
 $('contractModal').onclick = (e) => { if (e.target.id==='contractModal') $('contractModal').classList.add('hidden'); };
 $('btnExport').onclick = () => {

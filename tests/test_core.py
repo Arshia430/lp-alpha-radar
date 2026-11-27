@@ -36,7 +36,9 @@ from app.config import (
 )
 from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go
 from app.positions_live import enrich_position
-from app.scanner import trap_reasons
+from app import database
+from app.database import PositionRow
+from app.scanner import enrich_pool, trap_reasons
 
 
 @pytest.fixture
@@ -159,6 +161,70 @@ def test_cached_scanner_and_health() -> None:
         assert "source_status" in body
         assert "cache_age_seconds" in body
         assert body["count"] >= 1
+
+
+def test_aerodrome_slipstream_reward_not_farm_trap() -> None:
+    pool = {
+        "dex": "aerodrome-slipstream",
+        "name": "WETH/USDC",
+        "chain": "base",
+        "fee_apr": 0.0,
+        "reward_apr": 85.0,
+        "apy_base": 0.0,
+        "apy_reward": 85.0,
+        "is_ve33_dex": True,
+        "tvl_usd": 500_000,
+        "vol_24h_usd": 120_000,
+        "tx_24h": 800,
+        "outlier": False,
+        "token0_verified": True,
+        "token1_verified": True,
+        "token0_symbol": "WETH",
+        "token1_symbol": "USDC",
+        "wash_trade_flag": False,
+    }
+    reasons = trap_reasons(pool)
+    assert not any("farm trap" in r for r in reasons)
+    hedge = {"hedgeable": True, "funding_apr": 5.0, "mark_px": 3000, "venue": "Hyperliquid", "ticker": "ETH"}
+    enriched = enrich_pool(pool, hedge)
+    assert enriched["effective_apr"] == 85.0
+    assert enriched["net_apr"] > 0
+
+
+def test_scanner_refresh_and_put_position() -> None:
+    database.init_db()
+    pid = database.insert_position(
+        PositionRow(
+            id=None,
+            name="TEST/ETH",
+            pair="TEST/ETH",
+            chain="base",
+            dex="aerodrome",
+            mode="volatile_volatile",
+            exempt_token="none",
+            lp_capital_usd=5000,
+            p_lower=0.01,
+            p_upper=0.02,
+            volatile_is_token0=True,
+            current_short_units=0.5,
+            hedge_ticker="ETH",
+            hedge_venue="HL",
+            leverage=10,
+            entry_price=0.015,
+            portfolio_total_usd=100000,
+            quote_ticker="ETH",
+            base_ticker="ETH",
+        )
+    )
+    with TestClient(app) as client:
+        refresh = client.post("/api/scanner/refresh")
+        assert refresh.status_code == 200
+        body = refresh.json()
+        assert body["status"] in ("started", "already_running")
+        assert body["is_refreshing"] is True
+        put = client.put(f"/api/positions/{pid}", json={"lp_capital_usd": 7500, "p_lower": 0.009})
+        assert put.status_code == 200
+        assert put.json()["ok"] is True
 
 
 def test_go_no_go_gates() -> None:

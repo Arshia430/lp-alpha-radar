@@ -67,6 +67,48 @@ DEFILLAMA_CHAIN_NAMES: frozenset[str] = frozenset(
     }
 )
 
+VE33_DEX_KEYWORDS: tuple[str, ...] = (
+    "aerodrome",
+    "velodrome",
+    "slipstream",
+    "pharaoh",
+    "shadow",
+    "ramses",
+    "swapx",
+    "projectx",
+    "hyperswap",
+    "kittenswap",
+)
+
+VFAT_SUPPORTED_DEX_KEYWORDS: tuple[str, ...] = (
+    "aerodrome",
+    "velodrome",
+    "slipstream",
+    "projectx",
+    "hyperswap",
+    "kittenswap",
+    "pharaoh",
+    "shadow",
+    "ramses",
+    "uniswap-v3",
+    "uniswap-v4",
+    "camelot",
+)
+
+# GeckoTerminal network -> dex slugs to always scan
+GECKO_PRIORITY_DEXES: list[tuple[str, str]] = [
+    ("base", "aerodrome-slipstream"),
+    ("base", "aerodrome-base"),
+    ("hyperevm", "projectx"),
+    ("hyperevm", "hyperswap"),
+    ("hyperevm", "kittenswap"),
+    ("avax", "pharaoh-exchange"),
+    ("avax", "pharaoh-v2"),
+    ("arbitrum", "uniswap-v3-arbitrum"),
+    ("arbitrum", "camelot-v3"),
+    ("arbitrum", "ramses-v2"),
+]
+
 CLMM_PROJECT_KEYWORDS: tuple[str, ...] = (
     "projectx",
     "hyperswap",
@@ -166,6 +208,28 @@ def is_freeze_stable(symbol: str) -> bool:
 
 def is_decentral_stable(symbol: str) -> bool:
     return normalize_symbol(symbol) in DECENTRALIZED_STABLES
+
+
+def is_ve33_dex(dex: str, project: str = "", name: str = "") -> bool:
+    blob = f"{dex} {project} {name}".lower()
+    return any(k in blob for k in VE33_DEX_KEYWORDS)
+
+
+def is_vfat_supported_dex(dex: str, project: str = "", name: str = "") -> bool:
+    blob = f"{dex} {project} {name}".lower()
+    return any(k in blob for k in VFAT_SUPPORTED_DEX_KEYWORDS)
+
+
+def effective_apr_for_pool(pool: dict) -> float:
+    base = float(pool.get("fee_apr") or pool.get("apy_base") or 0)
+    reward = float(pool.get("reward_apr") or pool.get("apy_reward") or 0)
+    if is_ve33_dex(
+        str(pool.get("dex") or ""),
+        str(pool.get("source") or ""),
+        str(pool.get("name") or ""),
+    ):
+        return base + reward
+    return base + reward if reward > 0 else base
 
 
 def parse_fee_tier_from_name(name: str, is_major_pair: bool) -> float:

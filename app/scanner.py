@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.clients import defillama, geckoterminal, perps
+from app.clients import defillama, geckoterminal, perps, vfat
 from app.config import (
     ALPHA_GEM_MIN,
     EMERGING_CHAIN_BONUS,
@@ -20,9 +20,11 @@ from app.config import (
     TVL_SWEET_HIGH,
     TVL_SWEET_LOW,
     TVL_TRAP_MIN,
+    effective_apr_for_pool,
     is_decentral_stable,
     is_freeze_stable,
     is_stable,
+    is_ve33_dex,
 )
 from app.core.pool_intel import merge_pool_records
 from app.core.risk_engine import freeze_risk_tags, unverified_token_risk
@@ -35,16 +37,23 @@ def _dedupe_key(p: dict[str, Any]) -> str:
     return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
 
 
-def merge_pools(gt: list[dict[str, Any]], ll: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
-    for p in gt + ll:
-        key = _dedupe_key(p)
-        if key not in merged:
-            merged[key] = dict(p)
-            merged[key]["sources"] = [p.get("source")]
-        else:
-            merged[key] = merge_pool_records(merged[key], p)
+    for plist in pool_lists:
+        for p in plist:
+            key = _dedupe_key(p)
+            if key not in merged:
+                merged[key] = dict(p)
+                merged[key]["sources"] = [p.get("source")]
+            else:
+                merged[key] = merge_pool_records(merged[key], p)
     return list(merged.values())
+
+
+def _effective_apr(p: dict[str, Any]) -> float:
+    if p.get("effective_apr") is not None:
+        return float(p["effective_apr"])
+    return effective_apr_for_pool(p)
 
 
 def trap_reasons(p: dict[str, Any]) -> list[str]:
@@ -53,7 +62,10 @@ def trap_reasons(p: dict[str, Any]) -> list[str]:
     vol = float(p.get("vol_24h_usd") or 0)
     fee_apr = float(p.get("fee_apr") or 0)
     reward_apr = float(p.get("reward_apr") or 0)
-    total = fee_apr + reward_apr
+    effective = _effective_apr(p)
+    ve33 = bool(p.get("is_ve33_dex")) or is_ve33_dex(
+        str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
+    )
     if p.get("outlier"):
         reasons.append("DefiLlama outlier flag")
     if p.get("wash_trade_flag"):
@@ -68,14 +80,14 @@ def trap_reasons(p: dict[str, Any]) -> list[str]:
         reasons.extend(uv_reasons)
     if tvl < TVL_TRAP_MIN:
         reasons.append(f"TVL ${tvl:,.0f} < $50k")
-    if total > TRAP_APR_MAX:
-        reasons.append(f"Total APR {total:.0f}% > 400% mirage trap")
+    if effective > TRAP_APR_MAX:
+        reasons.append(f"Total APR {effective:.0f}% > 400% mirage trap")
     if tvl > 0 and vol / tvl > TRAP_VOL_TVL_MAX:
         reasons.append(f"Vol/TVL {vol/tvl:.1f}x > 12x wash/crisis")
     tx = p.get("tx_24h")
     if tx is not None and int(tx) < TRAP_TX_MIN:
         reasons.append(f"tx_24h {tx} < 120")
-    if fee_apr < TRAP_FEE_APR_MIN and reward_apr > TRAP_REWARD_APR_HIGH:
+    if not ve33 and fee_apr < TRAP_FEE_APR_MIN and reward_apr > TRAP_REWARD_APR_HIGH:
         reasons.append("Low fee APR + high reward APR (farm trap)")
     return reasons
 
@@ -118,8 +130,8 @@ def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) 
     vol_tvl = vol / tvl if tvl > 0 else 0
     if 0.5 <= vol_tvl <= 6.0:
         score += 12
-    fee_apr = float(p.get("fee_apr") or 0)
-    if 25 <= fee_apr <= 250:
+    eff = _effective_apr(p)
+    if 25 <= eff <= 250:
         score += 10
     if hedge.get("hedgeable"):
         score += 10
@@ -129,6 +141,8 @@ def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) 
     t1 = p.get("token1_symbol") or p.get("token1") or ""
     if is_decentral_stable(t0) or is_decentral_stable(t1):
         score += 5
+    if p.get("vfat_supported"):
+        score += 3
     if meta.get("freeze_risk"):
         score -= 15
     if meta.get("unverified_token_risk"):
@@ -139,14 +153,20 @@ def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) 
 
 
 def net_apr(p: dict[str, Any], hedge: dict[str, Any], pair_type: str) -> float:
-    fee = float(p.get("fee_apr") or 0)
+    effective = _effective_apr(p)
     funding = float(hedge.get("funding_apr") or 0)
     ratio = 1.0 if pair_type != "stable_stable" else 0.0
     drag = GAMMA_DRAG.get(pair_type, 0.09)
-    return fee + (funding * ratio) - (drag * 100)
+    return effective + (funding * ratio) - (drag * 100)
 
 
 def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
+    ve33 = bool(p.get("is_ve33_dex")) or is_ve33_dex(
+        str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
+    )
+    p["is_ve33_dex"] = ve33
+    eff = _effective_apr(p)
+    p["effective_apr"] = round(eff, 2)
     cls = classify_pair(p)
     reasons = trap_reasons(p)
     trap = bool(reasons)
@@ -163,11 +183,12 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
     meta = {"trap_risk": trap, "freeze_risk": fr, "unverified_token_risk": uvr}
     score = alpha_score(p, hedge, meta)
     fee_apr = float(p.get("fee_apr") or 0)
+    reward_apr = float(p.get("reward_apr") or 0)
     tvl = float(p.get("tvl_usd") or 0)
     is_gem = (
         not trap
         and tvl <= TVL_GEM_MAX
-        and fee_apr >= FEE_APR_GEM_MIN
+        and eff >= FEE_APR_GEM_MIN
         and score >= ALPHA_GEM_MIN
     )
     vol = float(p.get("vol_24h_usd") or 0)
@@ -180,6 +201,10 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
         risk_tags.append("[WASH?]")
     if p.get("is_new_pool"):
         risk_tags.append("[NEW POOL]")
+    if ve33:
+        risk_tags.append("[VE(3,3)]")
+    if p.get("vfat_supported"):
+        risk_tags.append("[VFAT]")
     out = dict(p)
     out.update(
         {
@@ -197,7 +222,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "vol_tvl": round(vol_tvl, 2),
             "net_apr": round(net, 2),
             "hedge": hedge,
-            "total_apr": round(fee_apr + float(p.get("reward_apr") or 0), 2),
+            "fee_reward_apr": round(fee_apr + reward_apr, 2),
+            "total_apr": round(eff, 2),
         }
     )
     return out
@@ -207,16 +233,12 @@ async def scan_all_with_status() -> tuple[list[dict[str, Any]], dict[str, dict[s
     await perps.refresh_perp_cache(force=True)
     gt_task = geckoterminal.scan_geckoterminal()
     ll_task = defillama.scan_defillama()
-    gt_res, ll_res = await asyncio.gather(gt_task, ll_task)
-    if isinstance(gt_res, tuple):
-        gt, gt_err = gt_res
-    else:
-        gt, gt_err = gt_res, None
-    if isinstance(ll_res, tuple):
-        ll, ll_err = ll_res
-    else:
-        ll, ll_err = ll_res, None
-    pools = merge_pools(gt, ll)
+    vf_task = vfat.scan_vfat()
+    gt_res, ll_res, vf_res = await asyncio.gather(gt_task, ll_task, vf_task)
+    gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
+    ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
+    vf, vf_err = vf_res if isinstance(vf_res, tuple) else (vf_res, None)
+    pools = merge_pools(gt, ll, vf)
     enriched: list[dict[str, Any]] = []
     for p in pools:
         cls = classify_pair(p)
@@ -232,6 +254,7 @@ async def scan_all_with_status() -> tuple[list[dict[str, Any]], dict[str, dict[s
     status = {
         "geckoterminal": {"count": len(gt), "error": gt_err},
         "defillama": {"count": len(ll), "error": ll_err},
+        "vfat": {"count": len(vf), "error": vf_err},
         **perps.perp_source_status(),
     }
     return enriched, status

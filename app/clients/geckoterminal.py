@@ -7,7 +7,13 @@ import re
 from typing import Any
 
 from app.clients.http_client import safe_get_json_detail
-from app.config import GECKO_NETWORKS, parse_fee_tier_from_name
+from app.config import (
+    GECKO_NETWORKS,
+    GECKO_PRIORITY_DEXES,
+    is_ve33_dex,
+    is_vfat_supported_dex,
+    parse_fee_tier_from_name,
+)
 from app.core.pool_intel import (
     dexscreener_url,
     explorer_url,
@@ -79,6 +85,22 @@ def _fee_from_name_or_meta(name: str, pool_meta: str | None, major: bool) -> tup
             return val, val * 100
     dec = parse_fee_tier_from_name(name, major)
     return dec, dec * 100
+
+
+async def _fetch_dex_payload(network: str, dex_slug: str) -> dict[str, Any] | None:
+    async with _SEM:
+        await asyncio.sleep(_DELAY)
+        url = (
+            f"https://api.geckoterminal.com/api/v2/networks/{network}"
+            f"/dexes/{dex_slug}/pools?{INCLUDE}&page=1"
+        )
+        data, err = await safe_get_json_detail(url)
+        if err:
+            return {"error": err, "data": [], "included": []}
+        if not isinstance(data, dict):
+            return {"error": "invalid JSON shape", "data": [], "included": []}
+        data.setdefault("error", None)
+        return data
 
 
 async def _fetch_network_payload(network: str, trending: bool = False) -> dict[str, Any] | None:
@@ -187,6 +209,8 @@ def _pool_record(
         "dexscreener_url": dexscreener_url(network, pool_addr),
         "geckoterminal_url": geckoterminal_url(network, pool_addr),
         "vfat_url": "https://vfat.io/yield",
+        "vfat_supported": is_vfat_supported_dex(dex_id, name=name),
+        "is_ve33_dex": is_ve33_dex(dex_id, name=name),
     }
 
 
@@ -196,36 +220,44 @@ async def scan_geckoterminal(
     global _last_scan_error, _last_scan_count
     nets = networks or GECKO_NETWORKS
     tasks = []
+    dex_queries = list(GECKO_PRIORITY_DEXES)
     for n in nets:
         tasks.append(_fetch_network_payload(n, False))
         tasks.append(_fetch_network_payload(n, True))
+    for network, dex_slug in dex_queries:
+        tasks.append(_fetch_dex_payload(network, dex_slug))
     results = await asyncio.gather(*tasks, return_exceptions=True)
     pools_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     errors: list[str] = []
+    def _ingest_batch(network: str, batch: Any) -> None:
+        if isinstance(batch, Exception):
+            errors.append(str(batch))
+            return
+        if not isinstance(batch, dict):
+            return
+        if batch.get("error"):
+            errors.append(str(batch["error"]))
+        included_idx = _index_included(batch.get("included"))
+        for item in batch.get("data") or []:
+            if not isinstance(item, dict):
+                continue
+            rec = _pool_record(network, item, included_idx)
+            if not rec or not rec.get("pool_address"):
+                continue
+            key = (network, rec["pool_address"].lower())
+            if key in pools_by_key:
+                pools_by_key[key] = merge_pool_records(pools_by_key[key], rec)
+            else:
+                pools_by_key[key] = rec
+
     idx = 0
     for n in nets:
-        for trending in (False, True):
-            batch = results[idx]
+        for _trending in (False, True):
+            _ingest_batch(n, results[idx])
             idx += 1
-            if isinstance(batch, Exception):
-                errors.append(str(batch))
-                continue
-            if not isinstance(batch, dict):
-                continue
-            if batch.get("error"):
-                errors.append(str(batch["error"]))
-            included_idx = _index_included(batch.get("included"))
-            for item in batch.get("data") or []:
-                if not isinstance(item, dict):
-                    continue
-                rec = _pool_record(n, item, included_idx)
-                if not rec or not rec.get("pool_address"):
-                    continue
-                key = (n, rec["pool_address"].lower())
-                if key in pools_by_key:
-                    pools_by_key[key] = merge_pool_records(pools_by_key[key], rec)
-                else:
-                    pools_by_key[key] = rec
+    for network, _dex_slug in dex_queries:
+        _ingest_batch(network, results[idx])
+        idx += 1
 
     pools = list(pools_by_key.values())
     _last_scan_count = len(pools)

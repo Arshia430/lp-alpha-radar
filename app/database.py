@@ -158,3 +158,24 @@ def delete_position(position_id: int) -> bool:
     with get_conn() as conn:
         cur = conn.execute("DELETE FROM positions WHERE id = ?", (position_id,))
         return cur.rowcount > 0
+
+
+def update_position(position_id: int, fields: dict[str, Any]) -> bool:
+    allowed = {
+        "lp_capital_usd",
+        "p_lower",
+        "p_upper",
+        "current_short_units",
+        "leverage",
+        "quote_ticker",
+        "base_ticker",
+        "hedge_ticker",
+    }
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    if not updates:
+        return False
+    cols = ", ".join(f"{k}=?" for k in updates)
+    vals = list(updates.values()) + [position_id]
+    with get_conn() as conn:
+        cur = conn.execute(f"UPDATE positions SET {cols} WHERE id = ?", vals)
+        return cur.rowcount > 0

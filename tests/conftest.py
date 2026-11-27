@@ -26,6 +26,7 @@ def fast_background_scan(monkeypatch):
         cache.SCAN_CACHE["source_status"] = {
             "geckoterminal": {"count": 1, "error": None},
             "defillama": {"count": 0, "error": None},
+            "vfat": {"count": 0, "error": None},
             "lighter": {"count": 1, "error": None},
             "hyperliquid": {"count": 1, "error": None},
         }
