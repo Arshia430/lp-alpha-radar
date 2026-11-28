@@ -394,7 +394,13 @@ function renderMobileCards() {
 function renderPools() {
   const body = $('poolBody');
   body.innerHTML = '';
-  for (const p of filteredPools()) {
+  const rows = filteredPools();
+  if (!rows.length) {
+    const empty = document.createElement('tr');
+    empty.innerHTML = '<td class="p-4 text-slate-400" colspan="13">No pools in this filter. Turn off Hide Traps or pick All.</td>';
+    body.appendChild(empty);
+  }
+  for (const p of rows) {
     const tr = document.createElement('tr');
     tr.className = 'border-b border-border/50 hover:bg-slate-900/50';
     const gem = p.is_hidden_gem ? '<span class="text-cyan-400">◆</span> ' : '';
@@ -723,6 +729,7 @@ document.querySelectorAll('.cat-pill').forEach(btn => btn.onclick = () => {
 });
 document.querySelectorAll('.preset-pill').forEach(btn => btn.onclick = () => {
   activePreset = btn.dataset.preset;
+  if (activePreset === 'gems') { sortKey = 'est_fee_usd_day'; sortAsc = false; }
   document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
   btn.classList.add('border-cyan-800','text-cyan-300');
   renderPools();

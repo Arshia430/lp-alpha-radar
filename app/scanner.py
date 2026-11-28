@@ -221,7 +221,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
     p["effective_apr"] = round(eff, 2)
     cls = classify_pair(p)
     reasons = trap_reasons(p)
-    trap = bool(reasons)
+    hard = [r for r in reasons if not (r.startswith("Unverified") or r.startswith("tx_24h"))]
+    trap = bool(hard)
     fr, fr_tags = freeze_risk_tags(
         str(p.get("token0_symbol") or p.get("token0") or ""),
         str(p.get("token1_symbol") or p.get("token1") or ""),

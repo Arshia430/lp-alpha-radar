@@ -231,19 +231,22 @@ def continuous_alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[
 
 
 def is_hidden_gem_pool(p: dict[str, Any], trap: bool) -> bool:
-    """Money-maker: real swap fees, enough size to deploy, not an emissions mirage."""
+    """Pools that actually pay: fee dollars/day, or a verified fee/reward APR you can deploy into."""
+    if trap or p.get("wash_trade_flag") or p.get("unverified_gauge"):
+        return False
     tvl = float(p.get("tvl_usd") or 0)
     real = float(p.get("real_fee_apr") or 0)
     reward = float(p.get("reward_apr") or 0)
+    total = float(p.get("total_real_apr") if p.get("total_real_apr") is not None else real + reward)
     vol = float(p.get("vol_24h_usd") or 0)
     vol_tvl = vol / tvl if tvl > 0 else 0.0
-    return (
-        not trap
-        and not p.get("wash_trade_flag")
-        and not p.get("unverified_gauge")
-        and real >= 12.0
-        and real >= reward * 0.45
-        and vol >= 40_000
-        and 150_000 <= tvl <= 20_000_000
-        and 0.15 <= vol_tvl <= 8.0
-    )
+    daily = est_fee_usd_day(p)
+    if tvl < 80_000 or tvl > 80_000_000:
+        return False
+    if vol_tvl > 12:
+        return False
+    if total > 400:
+        return False
+    pays_fees = daily >= 200 or (real >= 8 and vol >= 25_000 and tvl >= 100_000)
+    pays_rewards = reward >= 15 and tvl >= 150_000 and real >= 0
+    return pays_fees or pays_rewards
