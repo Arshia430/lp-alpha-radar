@@ -150,6 +150,8 @@ async def api_perps(ticker: str) -> dict[str, Any]:
 @app.post("/api/calculator/go-no-go")
 async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
     pool = body.pool
+    if body.p_b <= body.p_a or body.p_a <= 0 or body.lp_capital_usd <= 0:
+        raise HTTPException(status_code=400, detail="Range must have upper > lower, and capital > 0")
     sym = pool.get("hedge_symbol") or pool.get("token0") or "ETH"
     hedge = await perps.get_mark_funding(str(sym))
     p_now = body.p_now or float(hedge.get("mark_px") or 0) or 1.0

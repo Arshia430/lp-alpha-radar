@@ -36,7 +36,13 @@ from app.config import (
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
 from app.core.pool_intel import build_verified_links, merge_pool_records, passes_phantom_filter
 from app.core.validators import is_valid_pool_contract
-from app.core.risk_engine import continuous_alpha_score, freeze_risk_tags, is_hidden_gem_pool, unverified_token_risk
+from app.core.risk_engine import (
+    continuous_alpha_score,
+    est_fee_usd_day,
+    freeze_risk_tags,
+    is_hidden_gem_pool,
+    unverified_token_risk,
+)
 
 
 def _dedupe_key(p: dict[str, Any]) -> str:
@@ -276,6 +282,7 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "voter_fee_apr": p.get("voter_fee_apr"),
             "unverified_gauge": p.get("unverified_gauge"),
             "fee_estimated": p.get("fee_estimated"),
+            "est_fee_usd_day": round(est_fee_usd_day(p), 2),
         }
     )
     return out

@@ -72,10 +72,9 @@
         <div class="flex flex-wrap gap-1 w-full" id="filterPills">
           <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
           <button type="button" data-preset="watch" class="preset-pill px-2 py-1 rounded border border-border">★ Watchlist</button>
-          <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Hidden Gems</button>
+          <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Money Makers</button>
           <button type="button" data-preset="diverse" class="preset-pill px-2 py-1 rounded border border-border">Diverse (Top 3/Chain)</button>
           <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat / Aerodrome</button>
-          <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Hidden Gems</button>
           <button type="button" data-preset="hedge" class="preset-pill px-2 py-1 rounded border border-border">Lighter/HL Hedgeable</button>
           <button type="button" data-preset="nofreeze" class="preset-pill px-2 py-1 rounded border border-border">Zero Freeze Risk</button>
           <button type="button" id="btnResetFilters" class="px-2 py-1 rounded border border-slate-600 text-slate-400">Reset Filters</button>
@@ -95,6 +94,7 @@
               <th class="p-2">Chain</th>
               <th class="p-2 cursor-pointer" data-sort="tvl_usd">TVL</th>
               <th class="p-2">Vol / Vol·TVL</th>
+              <th class="p-2 cursor-pointer" data-sort="est_fee_usd_day">Fee $/day</th>
               <th class="p-2 cursor-pointer" data-sort="fee_apr">Fee APR</th>
               <th class="p-2 cursor-pointer" data-sort="fee_reward_apr">Fee+Reward</th>
               <th class="p-2 cursor-pointer" data-sort="net_apr">Net APR</th>
@@ -138,6 +138,7 @@
               <option value="token1">token1</option>
             </select>
           </label>
+          <label class="block">Spot price <input id="calcSpot" type="number" step="any" value="1" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">LP capital USD <input id="calcLp" type="number" value="10000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">P_a (lower) <input id="calcPa" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">P_b (upper) <input id="calcPb" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
@@ -149,7 +150,7 @@
           <label class="block">Portfolio total <input id="calcPort" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">Free cash <input id="calcFree" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">Open positions <input id="calcOpen" type="number" value="0" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <button id="btnCalc" class="w-full mt-2 bg-cyan-900/40 border border-cyan-700 py-2 rounded">Run Go/No-Go</button>
+          <button id="btnCalc" class="w-full mt-2 bg-cyan-900/40 border border-cyan-700 py-2 rounded">Run simulation + Go/No-Go</button>
           <button id="btnSave" class="w-full mt-2 bg-emerald-900/30 border border-emerald-700 py-2 rounded">Save to Active Monitor</button>
         </div>
       </div>
@@ -406,7 +407,8 @@ function renderPools() {
       <td class="p-2">${esc(p.chain)}<br/><span class="text-[10px] text-slate-500">${esc(p.category||'')}</span></td>
       <td class="p-2">${fmt(p.tvl_usd)}</td>
       <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
-      <td class="p-2">${(p.fee_apr??0).toFixed(1)}%</td>
+      <td class="p-2">${fmt(p.est_fee_usd_day, 0)}</td>
+      <td class="p-2">${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}%</td>
       <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
       <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
       <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
@@ -486,21 +488,66 @@ function switchTab(name) {
   if (name === 'positions') loadPositions();
 }
 
+function poolSpot(p) {
+  if (p.pair_type === 'volatile_volatile' && p.hedge?.mark_px > 0 && p.quote_mark) return p.hedge.mark_px;
+  if (p.token0_price_usd > 0) return p.token0_price_usd;
+  if (p.hedge?.mark_px > 0) return p.hedge.mark_px;
+  return 1;
+}
+
+function applyBand(band) {
+  const mark = +$('calcSpot').value || 1;
+  $('calcPa').value = (mark * (1 - band)).toPrecision(8);
+  $('calcPb').value = (mark * (1 + band)).toPrecision(8);
+}
+
+function previewSim() {
+  const box = $('simBox');
+  if (!selectedPool) return;
+  const capital = +$('calcLp').value || 0;
+  const apr = +(selectedPool.total_real_apr ?? selectedPool.real_fee_apr ?? selectedPool.fee_apr ?? 0);
+  const pa = +$('calcPa').value;
+  const pb = +$('calcPb').value;
+  box.classList.remove('hidden');
+  if (!(pb > pa && pa > 0 && capital > 0)) {
+    box.innerHTML = '<span class="text-amber-300">Set a valid range (upper &gt; lower) and capital.</span>';
+    return;
+  }
+  const ratio = Math.sqrt(pa / pb);
+  const mult = Math.max(1, Math.min(12, (1 / (1 - ratio)) / 4));
+  const conc = apr * mult;
+  const daily = capital * (conc / 100) / 365;
+  const il = (r) => (2 * Math.sqrt(r) / (1 + r) - 1);
+  const il10 = il(0.9);
+  const be = daily > 0 ? Math.abs(capital * il10) / daily : 0;
+  box.innerHTML = `<div class="text-emerald-300 font-bold text-sm">Simulation</div>
+    <div>Pool fee APR <b>${apr.toFixed(1)}%</b> · range multiplier <b>${mult.toFixed(2)}x</b> · concentrated APR <b>${conc.toFixed(1)}%</b></div>
+    <div>On $${capital.toLocaleString()}: about <b>$${daily.toFixed(2)}/day</b> · <b>$${(daily*7).toFixed(2)}/week</b></div>
+    <div>IL if price −10%: <b>${(il10*100).toFixed(2)}%</b> ($${ (capital*il10).toFixed(0) }) · −20% ${(il(0.8)*100).toFixed(2)}% · +20% ${(il(1.2)*100).toFixed(2)}% · +50% ${(il(1.5)*100).toFixed(2)}%</div>
+    <div>Days of yield to offset a −10% IL: <b>${be.toFixed(1)}</b></div>
+    <div class="text-slate-500">Pool-wide fee flow ≈ ${fmt(selectedPool.est_fee_usd_day, 0)} / day (all LPs).</div>`;
+}
+
 function openCalculator(p) {
   selectedPool = p;
   switchTab('calculator');
-  const mark = p.hedge?.mark_px || 3000;
+  const spot = poolSpot(p);
+  $('calcSpot').value = spot;
   $('calcMeta').innerHTML = `<div class="font-bold text-accent">${esc(p.name)}</div>
-    <div>${esc(p.chain)} · ${esc(p.dex)} · Fee ${(p.fee_apr||0).toFixed(1)}% · Net ${(p.net_apr||0).toFixed(1)}%</div>`;
-  $('calcPa').value = (mark * 0.85).toFixed(2);
-  $('calcPb').value = (mark * 1.15).toFixed(2);
+    <div>${esc(p.chain)} · ${esc(p.dex)} · real fee ${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}% · reward ${(p.reward_apr||0).toFixed(1)}% · fee flow ${fmt(p.est_fee_usd_day,0)}/day</div>
+    <div class="text-slate-500">${p.is_hidden_gem ? 'Money maker' : 'Not a money-maker filter match'} · ${esc((p.risk_tags||[]).join(' '))}</div>`;
+  applyBand(0.05);
+  previewSim();
+  runCalc();
 }
 
 async function runCalc() {
   if (!selectedPool) { alert('Select a pool first'); return; }
+  previewSim();
   const body = {
     pool: selectedPool,
     lp_capital_usd: +$('calcLp').value,
+    p_now: +$('calcSpot').value || 1,
     p_a: +$('calcPa').value,
     p_b: +$('calcPb').value,
     mode: $('calcMode').value,
@@ -510,8 +557,17 @@ async function runCalc() {
     open_position_count: +$('calcOpen').value,
     volatile_is_token0: selectedPool.volatile_token0 !== false,
   };
-  const r = await fetch('/api/calculator/go-no-go', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
-  const j = await r.json();
+  let j;
+  try {
+    const r = await fetch('/api/calculator/go-no-go', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    j = await r.json();
+    if (!r.ok) throw new Error(j.detail || 'calculator failed');
+  } catch (err) {
+    $('goBanner').classList.remove('hidden');
+    $('goBanner').className = 'mb-4 p-4 rounded border border-amber-600 bg-amber-950/40 text-amber-200 text-center';
+    $('goBanner').textContent = 'Simulation is shown above. Risk check failed: ' + err.message;
+    return;
+  }
   const ban = $('goBanner');
   ban.classList.remove('hidden');
   if (j.verdict === 'GO') {
@@ -540,7 +596,8 @@ async function runCalc() {
   (j.ladder||[]).forEach(row => {
     const tr = document.createElement('tr');
     tr.className = row.highlight ? 'bg-red-950/40 text-red-200' : 'border-b border-border/40';
-    tr.innerHTML = `<td class="p-2">${row.step}</td><td class="p-2">${row.price.toFixed(2)}</td><td class="p-2">${row.target_short_units.toFixed(6)}</td><td class="p-2">${row.delta_units.toFixed(6)}</td><td class="p-2">${esc(row.action)}</td>`;
+    const px = Number(row.price); const tu = Number(row.target_short_units); const du = Number(row.delta_units);
+    tr.innerHTML = `<td class="p-2">${row.step}</td><td class="p-2">${Number.isFinite(px)?px.toPrecision(6):'—'}</td><td class="p-2">${Number.isFinite(tu)?tu.toFixed(6):'—'}</td><td class="p-2">${Number.isFinite(du)?du.toFixed(6):'—'}</td><td class="p-2">${esc(row.action)}</td>`;
     lb.appendChild(tr);
   });
   window._lastCalc = { body, j };
@@ -756,10 +813,12 @@ $('pfTotal').onchange = syncPortfolioBar;
 $('pfDeployed').onchange = syncPortfolioBar;
 syncPortfolioBar();
 document.querySelectorAll('.range-preset').forEach(btn => btn.onclick = () => {
-  const mark = selectedPool?.hedge?.mark_px || (+$('calcPa').value && +$('calcPb').value ? (+$('calcPa').value + +$('calcPb').value) / 2 : 100);
-  const b = +btn.dataset.band;
-  $('calcPa').value = (mark * (1 - b)).toFixed(6);
-  $('calcPb').value = (mark * (1 + b)).toFixed(6);
+  applyBand(+btn.dataset.band);
+  previewSim();
+});
+['calcSpot','calcLp','calcPa','calcPb'].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener('input', previewSim);
 });
 $('btnCalc').onclick = runCalc;
 $('btnSave').onclick = savePosition;

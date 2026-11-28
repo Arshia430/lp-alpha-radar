@@ -159,77 +159,91 @@ def max_allowed_usd(portfolio: PortfolioState) -> float:
     return max(0.0, min(by_risk, by_alloc, by_heat, by_cash))
 
 
+_MAJOR = frozenset(
+    {"ETH", "WETH", "BTC", "WBTC", "SOL", "WSOL", "HYPE", "WHYPE", "AVAX", "WAVAX", "BNB", "WBNB"}
+)
+
+
+def _sym(p: dict[str, Any], key: str) -> str:
+    return str(p.get(key) or "").upper().replace(".", "")
+
+
+def est_fee_usd_day(p: dict[str, Any]) -> float:
+    """Dollars of LP swap fees the pool paid yesterday, from TVL × real fee APR."""
+    tvl = float(p.get("tvl_usd") or 0)
+    real = float(p.get("real_fee_apr") if p.get("real_fee_apr") is not None else p.get("fee_apr") or 0)
+    return tvl * max(0.0, real) / 100.0 / 365.0
+
+
 def continuous_alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) -> float:
-    """Logarithmic alpha 0.0–99.9. Never saturates at 100."""
+    """Rank by real fee dollars and sustainable volume. Caps at 99.9."""
     real = float(p.get("real_fee_apr") if p.get("real_fee_apr") is not None else p.get("fee_apr") or 0)
     reward = float(p.get("reward_apr") or 0)
-    blended = max(0.0, real + 0.65 * reward)
-    organic = min(28.0, math.log1p(blended) * 7.2)
     tvl = float(p.get("tvl_usd") or 0)
     vol = float(p.get("vol_24h_usd") or 0)
     vol_tvl = vol / tvl if tvl > 0 else 0.0
-    if 1.0 <= vol_tvl <= 10.0:
-        organic += 12.0 * (1.0 - abs(vol_tvl - 5.5) / 6.0)
-    elif vol_tvl > 0:
-        organic += 3.0
-    organic = min(40.0, organic)
+    daily = est_fee_usd_day(p)
 
-    tx = int(p.get("tx_24h") or 0)
-    gem = 6.0
-    if 60_000 <= tvl <= 650_000 and tx >= 40:
-        gem = 28.0
-    elif 50_000 <= tvl <= 850_000:
-        gem = 18.0
-    if tvl > 1_500_000:
-        gem = max(0.0, gem - 14.0)
-    gem = min(30.0, gem)
+    organic = min(34.0, math.log1p(max(0.0, daily)) * 4.4 + math.log1p(max(0.0, real)) * 2.4)
+    organic += min(8.0, math.log1p(max(0.0, reward)) * 1.1)
+    if 0.25 <= vol_tvl <= 4.0:
+        organic += 12.0
+    elif 0.08 <= vol_tvl <= 8.0:
+        organic += 6.0
+    elif vol_tvl > 12.0:
+        organic -= 10.0
+    organic = max(0.0, min(48.0, organic))
 
-    safety = 0.0
+    if 250_000 <= tvl <= 12_000_000:
+        capacity = 16.0
+    elif 120_000 <= tvl <= 40_000_000:
+        capacity = 10.0
+    elif tvl < 80_000:
+        capacity = 1.0
+    else:
+        capacity = 6.0
+
+    t0, t1 = _sym(p, "token0_symbol") or _sym(p, "token0"), _sym(p, "token1_symbol") or _sym(p, "token1")
+    safety = 8.0 if (t0 in _MAJOR or t1 in _MAJOR) else 2.0
     if p.get("token0_verified") and p.get("token1_verified"):
-        safety += 8.0
-    if p.get("contract_verified") or p.get("pool_address"):
-        safety += 4.0
-    buys = float(p.get("buys_24h") or 0)
-    sells = float(p.get("sells_24h") or 0)
-    if buys + sells > 0:
-        ratio = buys / (buys + sells)
-        if 0.35 <= ratio <= 0.65:
-            safety += 4.0
+        safety += 5.0
     if not p.get("wash_trade_flag"):
-        safety += 4.0
-    safety = min(20.0, safety)
+        safety += 3.0
+    if reward > 80 and real < 8:
+        safety -= 8.0
+    safety = max(0.0, min(18.0, safety))
 
     bonus = 0.0
     if hedge.get("hedgeable"):
         funding = float(hedge.get("funding_apr") or 0)
-        bonus = 6.0 if funding >= 0 else max(0.0, 4.0 + funding / 10.0)
-        bonus = min(9.9, bonus)
+        bonus = min(9.9, 5.0 if funding >= -5 else 2.0)
 
-    score = organic + gem + safety + bonus
+    score = organic + capacity + safety + bonus
     if meta.get("trap_risk"):
-        score *= 0.45
+        score *= 0.4
     if meta.get("unverified_token_risk"):
-        score -= 8.0
-    if meta.get("freeze_risk"):
-        score -= 4.0
+        score -= 6.0
     if p.get("unverified_gauge"):
-        score = min(score, 45.0)
-    score = max(0.0, min(99.9, score))
-    return round(score, 1)
+        score = min(score, 42.0)
+    if real <= 0 and reward <= 0:
+        score = min(score, 35.0)
+    return round(max(0.0, min(99.9, score)), 1)
 
 
 def is_hidden_gem_pool(p: dict[str, Any], trap: bool) -> bool:
+    """Money-maker: real swap fees, enough size to deploy, not an emissions mirage."""
     tvl = float(p.get("tvl_usd") or 0)
     real = float(p.get("real_fee_apr") or 0)
-    total = float(p.get("total_real_apr") if p.get("total_real_apr") is not None else (real + float(p.get("reward_apr") or 0)))
+    reward = float(p.get("reward_apr") or 0)
     vol = float(p.get("vol_24h_usd") or 0)
     vol_tvl = vol / tvl if tvl > 0 else 0.0
-    verified = not p.get("unverified_gauge")
     return (
-        verified
-        and not trap
+        not trap
         and not p.get("wash_trade_flag")
-        and 50_000 <= tvl <= 850_000
-        and total >= 25.0
-        and (vol_tvl >= 0.8 or real >= 25.0)
+        and not p.get("unverified_gauge")
+        and real >= 12.0
+        and real >= reward * 0.45
+        and vol >= 40_000
+        and 150_000 <= tvl <= 20_000_000
+        and 0.15 <= vol_tvl <= 8.0
     )

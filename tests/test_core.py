@@ -380,6 +380,34 @@ def test_hidden_gem_and_score_cap() -> None:
     row = enrich_pool(dict(pool), hedge)
     assert row["is_hidden_gem"] is True
     assert row["alpha_score"] < 99.9
+    dust = dict(pool)
+    dust.update({"tvl_usd": 60_000, "vol_24h_usd": 5_000, "real_fee_apr": 4, "fee_apr": 4, "reward_apr": 120, "total_real_apr": 124})
+    big = dict(pool)
+    big.update({"tvl_usd": 4_000_000, "vol_24h_usd": 2_000_000, "real_fee_apr": 22, "fee_apr": 22, "reward_apr": 4, "total_real_apr": 26})
+    hedge_off = {"hedgeable": False, "funding_apr": 0}
+    assert alpha_score(big, hedge_off, {"trap_risk": False}) > alpha_score(dust, hedge_off, {"trap_risk": False})
+
+
+def test_calculator_endpoint_returns_simulation() -> None:
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/calculator/go-no-go",
+            json={
+                "pool": {"name": "ETH/USDC", "token0": "ETH", "token1": "USDC", "total_real_apr": 30},
+                "lp_capital_usd": 5000,
+                "p_now": 3000,
+                "p_a": 2850,
+                "p_b": 3150,
+                "portfolio_total_usd": 100000,
+                "free_cash_usd": 80000,
+                "open_position_count": 0,
+            },
+        )
+        assert r.status_code == 200
+        body = r.json()
+        assert body["simulation"]["daily_yield_usd"] > 0
+        assert body["simulation"]["break_even_days"] > 0
+        assert body["verdict"] in ("GO", "NO-GO")
 
 
 def test_clmm_il_and_risk_gate_cash() -> None:
