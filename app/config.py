@@ -76,17 +76,20 @@ DEFILLAMA_CHAIN_NAMES: frozenset[str] = frozenset(
 )
 
 VE33_DEX_KEYWORDS: tuple[str, ...] = (
+    "nest",
     "aerodrome",
     "velodrome",
     "slipstream",
     "pharaoh",
     "shadow",
     "ramses",
+    "thena",
+    "equalizer",
+    "lynex",
     "swapx",
-    "projectx",
-    "hyperswap",
-    "kittenswap",
 )
+
+MAX_LP_ALLOCATION = 0.15
 
 VFAT_SUPPORTED_DEX_KEYWORDS: tuple[str, ...] = (
     "aerodrome",
@@ -245,17 +248,32 @@ def effective_apr_for_pool(pool: dict) -> float:
     return base + reward if reward > 0 else base
 
 
-def parse_fee_tier_from_name(name: str, is_major_pair: bool) -> float:
-    """Return fee tier as decimal (0.0005 = 0.05%)."""
-    name_l = name.lower()
-    for label, val in [
-        ("0.01%", 0.0001),
-        ("0.05%", 0.0005),
-        ("0.3%", 0.003),
-        ("0.30%", 0.003),
-        ("1%", 0.01),
-        ("1.0%", 0.01),
-    ]:
-        if label in name_l:
-            return val
-    return 0.0005 if is_major_pair else 0.003
+_FEE_LABELS: tuple[tuple[str, float], ...] = (
+    ("0.001%", 0.00001),
+    ("0.002%", 0.00002),
+    ("0.005%", 0.00005),
+    ("0.173%", 0.00173),
+    ("0.45%", 0.0045),
+    ("0.24%", 0.0024),
+    ("0.01%", 0.0001),
+    ("0.05%", 0.0005),
+    ("0.30%", 0.003),
+    ("0.3%", 0.003),
+    ("1.00%", 0.01),
+    ("1.0%", 0.01),
+    ("1%", 0.01),
+)
+
+
+def parse_fee_tier_detailed(text: str) -> tuple[float, bool]:
+    """Return (decimal fee, estimated). Unknown tiers use 0.01% and estimated=True."""
+    blob = (text or "").lower().replace(" ", "")
+    for label, val in sorted(_FEE_LABELS, key=lambda x: -len(x[0])):
+        if label.replace(" ", "") in blob:
+            return val, False
+    return 0.0001, True
+
+
+def parse_fee_tier_from_name(name: str, is_major_pair: bool = False) -> float:
+    dec, _est = parse_fee_tier_detailed(name)
+    return dec

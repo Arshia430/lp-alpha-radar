@@ -36,7 +36,7 @@ from app.config import (
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
 from app.core.pool_intel import build_verified_links, merge_pool_records, passes_phantom_filter
 from app.core.validators import is_valid_pool_contract
-from app.core.risk_engine import freeze_risk_tags, unverified_token_risk
+from app.core.risk_engine import continuous_alpha_score, freeze_risk_tags, is_hidden_gem_pool, unverified_token_risk
 
 
 def _dedupe_key(p: dict[str, Any]) -> str:
@@ -127,43 +127,44 @@ def classify_pair(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def apply_true_yield(p: dict[str, Any]) -> dict[str, Any]:
+    """Split LP fee APR from emissions. ve(3,3) swap fees accrue to voters, not LPs."""
+    ve33 = bool(p.get("is_ve33_dex")) or is_ve33_dex(
+        str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
+    )
+    sources = p.get("sources") or []
+    llama = (
+        p.get("source") == "defillama"
+        or "defillama" in sources
+        or bool(p.get("defillama_pool_id"))
+        or ("apy_base" in p and "apy_reward" in p and p.get("source") != "geckoterminal")
+    )
+    volume_fee = float(p.get("fee_apr") or 0)
+    if ve33 and llama:
+        real = float(p.get("apy_base") or 0)
+        reward = float(p.get("apy_reward") or p.get("reward_apr") or 0)
+        p["voter_fee_apr"] = None
+        p["unverified_gauge"] = False
+    elif ve33:
+        p["voter_fee_apr"] = round(volume_fee, 4)
+        real = 0.0
+        reward = 0.0
+        p["unverified_gauge"] = True
+    else:
+        real = float(p.get("apy_base") if llama else p.get("fee_apr") or 0)
+        reward = float(p.get("apy_reward") or p.get("reward_apr") or 0)
+        p["voter_fee_apr"] = None
+        p["unverified_gauge"] = False
+    p["is_ve33_dex"] = ve33
+    p["real_fee_apr"] = round(real, 4)
+    p["reward_apr"] = round(reward, 4)
+    p["total_real_apr"] = round(real + reward, 4)
+    p["fee_apr"] = p["real_fee_apr"]
+    return p
+
+
 def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) -> float:
-    score = 52.0
-    category = classify_category(p)
-    chain = (p.get("chain") or "").lower()
-    if chain in EMERGING_CHAIN_BONUS or "hyper" in chain:
-        score += 10
-    tvl = float(p.get("tvl_usd") or 0)
-    if TVL_SWEET_LOW <= tvl <= TVL_SWEET_HIGH:
-        score += 12
-    vol = float(p.get("vol_24h_usd") or 0)
-    vol_tvl = vol / tvl if tvl > 0 else 0
-    if ALPHA_VOL_TVL_LOW <= vol_tvl <= ALPHA_VOL_TVL_HIGH:
-        score += 12
-    eff = _effective_apr(p)
-    if category in (CATEGORY_CLMM, CATEGORY_YIELD):
-        if APR_SCORE_CLMM_LOW <= eff <= APR_SCORE_CLMM_HIGH:
-            score += 16
-    elif category == CATEGORY_LENDING:
-        if APR_SCORE_LEND_LOW <= eff <= APR_SCORE_LEND_HIGH:
-            score += 16
-        elif eff > APR_SCORE_LEND_HIGH:
-            score += 6
-    if p.get("token0_verified") and p.get("token1_verified"):
-        score += 8
-    t0 = p.get("token0_symbol") or p.get("token0") or ""
-    t1 = p.get("token1_symbol") or p.get("token1") or ""
-    if is_decentral_stable(t0) or is_decentral_stable(t1):
-        score += 4
-    if p.get("vfat_supported"):
-        score += 2
-    if meta.get("freeze_risk"):
-        score -= 10
-    if meta.get("unverified_token_risk"):
-        score -= 12
-    if meta.get("trap_risk"):
-        score -= 40
-    return max(0.0, min(100.0, score))
+    return continuous_alpha_score(p, hedge, meta)
 
 
 def net_apr(p: dict[str, Any], hedge: dict[str, Any], pair_type: str) -> float:
@@ -209,7 +210,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
         str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
     )
     p["is_ve33_dex"] = ve33
-    eff = _effective_apr(p)
+    p = apply_true_yield(p)
+    eff = float(p.get("total_real_apr") or 0)
     p["effective_apr"] = round(eff, 2)
     cls = classify_pair(p)
     reasons = trap_reasons(p)
@@ -229,16 +231,13 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
     fee_apr = float(p.get("fee_apr") or 0)
     reward_apr = float(p.get("reward_apr") or 0)
     tvl = float(p.get("tvl_usd") or 0)
-    is_gem = (
-        not trap
-        and tvl <= TVL_GEM_MAX
-        and eff >= FEE_APR_GEM_MIN
-        and score >= ALPHA_GEM_MIN
-    )
+    is_gem = is_hidden_gem_pool(p, trap)
     vol = float(p.get("vol_24h_usd") or 0)
     vol_tvl = vol / tvl if tvl > 0 else 0.0
     net = net_apr(p, hedge, cls["pair_type"])
     risk_tags = list(cls["risk_tags"])
+    if p.get("unverified_gauge"):
+        risk_tags.append("[UNVERIFIED GAUGE]")
     if uvr:
         risk_tags.append("[UNVERIFIED]")
     if p.get("wash_trade_flag"):
@@ -272,6 +271,11 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "direct_pool_url": p.get("direct_pool_url"),
             "fee_reward_apr": round(fee_apr + reward_apr, 2),
             "total_apr": round(eff, 2),
+            "real_fee_apr": p.get("real_fee_apr"),
+            "total_real_apr": p.get("total_real_apr"),
+            "voter_fee_apr": p.get("voter_fee_apr"),
+            "unverified_gauge": p.get("unverified_gauge"),
+            "fee_estimated": p.get("fee_estimated"),
         }
     )
     return out

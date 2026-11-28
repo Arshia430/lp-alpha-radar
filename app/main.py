@@ -23,7 +23,8 @@ from app.clients.http_client import close_client
 from app.config import ISOLATED_LEVERAGE
 from app.core import v3_math
 from app.core.pool_intel import infer_quote_ticker
-from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go
+from app.core.calculator import simulate_range
+from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go, max_allowed_usd
 from app.core.v3_math import V3PositionInputs
 from app.positions_live import enrich_position
 
@@ -62,6 +63,11 @@ app = FastAPI(title="lp-alpha-radar", version="1.1.0", lifespan=lifespan)
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/manifest.json")
+async def manifest() -> FileResponse:
+    return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
 
 
 class GoNoGoBody(BaseModel):
@@ -178,15 +184,15 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
         pool_token1=str(pool.get("token1_symbol") or pool.get("token1", "")),
         funding_apr=float(hedge.get("funding_apr") or 0),
     )
-    verdict = evaluate_go_no_go(
-        PortfolioState(
-            total_portfolio_usd=body.portfolio_total_usd,
-            existing_heat=body.existing_heat,
-            open_position_count=body.open_position_count,
-            free_cash_usd=body.free_cash_usd,
-        ),
-        proposal,
+    state = PortfolioState(
+        total_portfolio_usd=body.portfolio_total_usd,
+        existing_heat=body.existing_heat,
+        open_position_count=body.open_position_count,
+        free_cash_usd=body.free_cash_usd,
     )
+    verdict = evaluate_go_no_go(state, proposal)
+    apr = float(pool.get("total_real_apr") or pool.get("effective_apr") or pool.get("fee_apr") or 0)
+    sim = simulate_range(body.lp_capital_usd, apr, p_now, body.p_a, body.p_b)
     return {
         "verdict": verdict.decision,
         "violations": verdict.violations,
@@ -214,6 +220,8 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
             }
             for s in ladder
         ],
+        "simulation": sim,
+        "max_allowed_usd": round(max_allowed_usd(state), 2),
     }
 
 

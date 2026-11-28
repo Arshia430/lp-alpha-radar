@@ -38,6 +38,17 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     snap = v3_math.compute_hedge_snapshot(
         inputs, float(row.get("current_short_units") or 0), float(row.get("leverage") or 10)
     )
+    target = float(snap.short_units)
+    current = float(row.get("current_short_units") or 0)
+    delta = target - current
+    ticker = str(base_ticker)
+    tol = max(0.01, abs(target) * 0.02)
+    if abs(delta) <= tol:
+        hedge_action = "DELTA BALANCED ✓"
+    elif delta > 0:
+        hedge_action = f"ADD SHORT +{delta:.2f} [{ticker}]"
+    else:
+        hedge_action = f"REDUCE SHORT -{abs(delta):.2f} [{ticker}]"
     status = v3_math.range_status(p_now, inputs.p_a, inputs.p_b)
     funding = float(hedge.get("funding_apr") or 0)
     alerts: list[str] = []
@@ -63,6 +74,7 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
         "delta_drift_pct": snap.delta_drift_pct,
         "target_short_units": snap.short_units,
         "rebalance_hint": inst,
+        "hedge_action": hedge_action,
         "alerts": alerts,
         "range_bar_pct": max(0.0, min(100.0, bar_pct)),
         "dist_to_lower_pct": abs(p_now - inputs.p_a) / p_now * 100 if p_now else 0,

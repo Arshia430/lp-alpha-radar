@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.config import (
     FUNDING_WARN_APR,
     LIQ_BUFFER_MULT,
+    MAX_LP_ALLOCATION,
     MAX_OPEN_POSITIONS,
     MAX_PORTFOLIO_HEAT,
     MAX_RISK_PER_TRADE,
@@ -86,6 +89,16 @@ def evaluate_go_no_go(
             f"Severe negative funding: {trade.funding_apr:.1f}% APR (short pays)"
         )
 
+    alloc = (
+        trade.lp_capital_usd / portfolio.total_portfolio_usd
+        if portfolio.total_portfolio_usd > 0
+        else 0.0
+    )
+    if alloc > MAX_LP_ALLOCATION + 1e-9:
+        violations.append(
+            f"LP allocation {alloc * 100:.1f}% > {MAX_LP_ALLOCATION * 100:.0f}%"
+        )
+
     if trade.trade_risk_pct > MAX_RISK_PER_TRADE + 1e-9:
         violations.append(
             f"Max risk per trade {trade.trade_risk_pct * 100:.2f}% > {MAX_RISK_PER_TRADE * 100:.1f}%"
@@ -131,4 +144,92 @@ def evaluate_go_no_go(
         violations=violations,
         warnings=warnings,
         freeze_risk=fr,
+    )
+
+
+def max_allowed_usd(portfolio: PortfolioState) -> float:
+    total = portfolio.total_portfolio_usd
+    if total <= 0:
+        return 0.0
+    by_risk = total * MAX_RISK_PER_TRADE
+    by_alloc = total * MAX_LP_ALLOCATION
+    by_heat = max(0.0, (MAX_PORTFOLIO_HEAT - portfolio.existing_heat) * total)
+    free_floor = total * MIN_FREE_CASH_RATIO
+    by_cash = max(0.0, portfolio.free_cash_usd - free_floor)
+    return max(0.0, min(by_risk, by_alloc, by_heat, by_cash))
+
+
+def continuous_alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) -> float:
+    """Logarithmic alpha 0.0–99.9. Never saturates at 100."""
+    real = float(p.get("real_fee_apr") if p.get("real_fee_apr") is not None else p.get("fee_apr") or 0)
+    reward = float(p.get("reward_apr") or 0)
+    blended = max(0.0, real + 0.65 * reward)
+    organic = min(28.0, math.log1p(blended) * 7.2)
+    tvl = float(p.get("tvl_usd") or 0)
+    vol = float(p.get("vol_24h_usd") or 0)
+    vol_tvl = vol / tvl if tvl > 0 else 0.0
+    if 1.0 <= vol_tvl <= 10.0:
+        organic += 12.0 * (1.0 - abs(vol_tvl - 5.5) / 6.0)
+    elif vol_tvl > 0:
+        organic += 3.0
+    organic = min(40.0, organic)
+
+    tx = int(p.get("tx_24h") or 0)
+    gem = 6.0
+    if 60_000 <= tvl <= 650_000 and tx >= 40:
+        gem = 28.0
+    elif 50_000 <= tvl <= 850_000:
+        gem = 18.0
+    if tvl > 1_500_000:
+        gem = max(0.0, gem - 14.0)
+    gem = min(30.0, gem)
+
+    safety = 0.0
+    if p.get("token0_verified") and p.get("token1_verified"):
+        safety += 8.0
+    if p.get("contract_verified") or p.get("pool_address"):
+        safety += 4.0
+    buys = float(p.get("buys_24h") or 0)
+    sells = float(p.get("sells_24h") or 0)
+    if buys + sells > 0:
+        ratio = buys / (buys + sells)
+        if 0.35 <= ratio <= 0.65:
+            safety += 4.0
+    if not p.get("wash_trade_flag"):
+        safety += 4.0
+    safety = min(20.0, safety)
+
+    bonus = 0.0
+    if hedge.get("hedgeable"):
+        funding = float(hedge.get("funding_apr") or 0)
+        bonus = 6.0 if funding >= 0 else max(0.0, 4.0 + funding / 10.0)
+        bonus = min(9.9, bonus)
+
+    score = organic + gem + safety + bonus
+    if meta.get("trap_risk"):
+        score *= 0.45
+    if meta.get("unverified_token_risk"):
+        score -= 8.0
+    if meta.get("freeze_risk"):
+        score -= 4.0
+    if p.get("unverified_gauge"):
+        score = min(score, 45.0)
+    score = max(0.0, min(99.9, score))
+    return round(score, 1)
+
+
+def is_hidden_gem_pool(p: dict[str, Any], trap: bool) -> bool:
+    tvl = float(p.get("tvl_usd") or 0)
+    real = float(p.get("real_fee_apr") or 0)
+    total = float(p.get("total_real_apr") if p.get("total_real_apr") is not None else (real + float(p.get("reward_apr") or 0)))
+    vol = float(p.get("vol_24h_usd") or 0)
+    vol_tvl = vol / tvl if tvl > 0 else 0.0
+    verified = not p.get("unverified_gauge")
+    return (
+        verified
+        and not trap
+        and not p.get("wash_trade_flag")
+        and 50_000 <= tvl <= 850_000
+        and total >= 25.0
+        and (vol_tvl >= 0.8 or real >= 25.0)
     )

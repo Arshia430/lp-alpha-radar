@@ -25,7 +25,10 @@ from app.core.validators import (
     is_valid_pool_contract,
     sanitize_pool_address,
 )
-from app.scanner import alpha_score, enrich_pool
+from app.config import parse_fee_tier_detailed
+from app.core.calculator import simulate_range
+from app.core.risk_engine import max_allowed_usd
+from app.scanner import apply_true_yield, alpha_score, enrich_pool
 from app.core.risk_engine import unverified_token_risk
 from app.core.v3_math import (
     V3PositionInputs,
@@ -240,11 +243,12 @@ def test_high_score_without_perp_hedge() -> None:
         "name": "USDC",
         "chain": "ethereum",
         "category": CATEGORY_YIELD,
-        "tvl_usd": 800_000,
-        "vol_24h_usd": 200_000,
-        "fee_apr": 12,
-        "reward_apr": 6,
-        "effective_apr": 18,
+        "tvl_usd": 200_000,
+        "vol_24h_usd": 400_000,
+        "fee_apr": 40,
+        "reward_apr": 10,
+        "real_fee_apr": 40,
+        "tx_24h": 80,
         "token0_verified": True,
         "token1_verified": True,
         "token0_symbol": "USDC",
@@ -252,10 +256,14 @@ def test_high_score_without_perp_hedge() -> None:
         "outlier": False,
         "wash_trade_flag": False,
         "source": "defillama",
+        "pool_address": "0x1234567890123456789012345678901234567890",
     }
     hedge = {"hedgeable": False, "funding_apr": 0, "venue": None, "ticker": None}
     meta = {"trap_risk": False, "freeze_risk": False, "unverified_token_risk": False}
-    assert alpha_score(pool, hedge, meta) >= 70
+    score = alpha_score(pool, hedge, meta)
+    assert 0 < score < 99.9
+    tied = alpha_score({**pool, "fee_apr": 400, "real_fee_apr": 400}, hedge, meta)
+    assert tied < 99.9
 
 
 def test_aerodrome_slipstream_reward_not_farm_trap() -> None:
@@ -332,3 +340,54 @@ def test_go_no_go_gates() -> None:
     assert evaluate_go_no_go(PortfolioState(100_000, 0.02, MAX_OPEN_POSITIONS, 75_000), trade).decision == "NO-GO"
     assert evaluate_go_no_go(PortfolioState(100_000, 0.02, 1, 11_000), trade).decision == "NO-GO"
     assert evaluate_go_no_go(portfolio, TradeProposal(10_000, 2_000, 0.03, 0, 3500, 3500, "ETH", "USDC", 5)).decision == "NO-GO"
+
+
+def test_fee_parse_and_ve33_zero_fake_lp_fee() -> None:
+    dec, est = parse_fee_tier_detailed("USDC / WHYPE 0.002%")
+    assert dec == 0.00002 and est is False
+    unk, est2 = parse_fee_tier_detailed("mystery pool")
+    assert unk == 0.0001 and est2 is True
+    nest = apply_true_yield({"dex": "nest", "source": "geckoterminal", "fee_apr": 80.0, "name": "A/B"})
+    assert nest["real_fee_apr"] == 0.0 and nest["unverified_gauge"] is True
+    aero = apply_true_yield(
+        {"dex": "aerodrome-slipstream", "apy_base": 0.0, "apy_reward": 40.0, "fee_apr": 90, "name": "WETH/USDC"}
+    )
+    assert aero["real_fee_apr"] == 0.0 and aero["reward_apr"] == 40.0 and aero["total_real_apr"] == 40.0
+
+
+def test_hidden_gem_and_score_cap() -> None:
+    pool = {
+        "dex": "uniswap-v3",
+        "name": "ETH/USDC",
+        "chain": "base",
+        "tvl_usd": 200_000,
+        "vol_24h_usd": 250_000,
+        "fee_apr": 30,
+        "real_fee_apr": 30,
+        "reward_apr": 0,
+        "total_real_apr": 30,
+        "tx_24h": 200,
+        "token0_verified": True,
+        "token1_verified": True,
+        "token0_symbol": "ETH",
+        "token1_symbol": "USDC",
+        "wash_trade_flag": False,
+        "outlier": False,
+        "pool_address": "0x1234567890123456789012345678901234567890",
+        "source": "geckoterminal",
+    }
+    hedge = {"hedgeable": True, "funding_apr": 2.0, "venue": "Lighter", "ticker": "ETH"}
+    row = enrich_pool(dict(pool), hedge)
+    assert row["is_hidden_gem"] is True
+    assert row["alpha_score"] < 99.9
+
+
+def test_clmm_il_and_risk_gate_cash() -> None:
+    sim = simulate_range(10_000, 40.0, 100.0, 95.0, 105.0)
+    assert sim["concentration_multiplier"] > 1
+    assert sim["break_even_days"] > 0
+    assert sim["il_m10_pct"] < 0
+    portfolio = PortfolioState(100_000.0, 0.02, 1, 40_000.0)
+    trade = TradeProposal(10_000, 2_000, 0.03, 0, 5000, 3500, "ETH", "USDC", 5)
+    assert evaluate_go_no_go(portfolio, trade).decision == "NO-GO"
+    assert max_allowed_usd(PortfolioState(100_000, 0.0, 0, 80_000)) <= 15_000

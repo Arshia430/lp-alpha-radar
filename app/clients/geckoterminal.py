@@ -11,13 +11,13 @@ from app.core.categories import CATEGORY_CLMM
 from app.config import (
     is_ve33_dex,
     is_vfat_supported_dex,
-    parse_fee_tier_from_name,
+    parse_fee_tier_detailed,
 )
 from app.core.pool_intel import dexscreener_url, explorer_url, merge_pool_records, pool_age_days, wash_trade_flag
 from app.core.validators import is_valid_evm_address, is_valid_pool_contract, is_valid_solana_address
 
 _SEM = asyncio.Semaphore(1)
-_DELAY = 2.1
+_DELAY = 2.0
 _GECKO_RETRIES = 2
 _MAX_GECKO_NETWORKS = 8
 INCLUDE = "include=base_token,quote_token,dex"
@@ -103,21 +103,9 @@ def _parse_gecko_identity(
     return gecko_network, pool_addr, gecko_url
 
 
-def _fee_from_name_or_meta(name: str, pool_meta: str | None, major: bool) -> tuple[float, float]:
-    """Return (fee_decimal, fee_tier_pct display)."""
-    combined = f"{name} {pool_meta or ''}".lower()
-    for label, val in [
-        ("0.01%", 0.0001),
-        ("0.05%", 0.0005),
-        ("0.30%", 0.003),
-        ("0.3%", 0.003),
-        ("1.00%", 0.01),
-        ("1%", 0.01),
-    ]:
-        if label in combined:
-            return val, val * 100
-    dec = parse_fee_tier_from_name(name, major)
-    return dec, dec * 100
+def _fee_from_name_or_meta(name: str, pool_meta: str | None, major: bool) -> tuple[float, float, bool]:
+    dec, estimated = parse_fee_tier_detailed(f"{name} {pool_meta or ''}")
+    return dec, dec * 100, estimated
 
 
 async def _fetch_dex_payload(network: str, dex_slug: str) -> dict[str, Any] | None:
@@ -190,7 +178,7 @@ def _pool_record(
     sellers = int(h24.get("sellers") or 0)
     tx_count = buys + sells
     major = any(x in name.upper() for x in ("ETH", "BTC", "USDC", "USDT"))
-    fee_dec, fee_pct = _fee_from_name_or_meta(name, None, major)
+    fee_dec, fee_pct, fee_estimated = _fee_from_name_or_meta(name, None, major)
     fee_apr = (vol * fee_dec / tvl) * 365 * 100 if tvl > 0 else 0.0
     created = attrs.get("pool_created_at") or attrs.get("created_at")
     age = pool_age_days(str(created) if created else None)
@@ -230,6 +218,7 @@ def _pool_record(
         "wash_trade_flag": wash,
         "fee_tier": fee_dec,
         "fee_tier_pct": fee_pct,
+        "fee_estimated": fee_estimated,
         "fee_apr": fee_apr,
         "reward_apr": 0.0,
         "apy_base": fee_apr,

@@ -11,7 +11,7 @@ from app.config import (
     TVL_TRAP_MIN,
     is_ve33_dex,
     is_vfat_supported_dex,
-    parse_fee_tier_from_name,
+    parse_fee_tier_detailed,
 )
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category, protocol_matches_v3
 from app.core.pool_intel import explorer_url
@@ -53,25 +53,14 @@ def _passes_llama_gates(category: str, tvl: float, apy: float) -> bool:
     return True
 
 
-def _fee_from_meta(pool_meta: str | None, symbol: str) -> tuple[float, float]:
+def _fee_from_meta(pool_meta: str | None, symbol: str) -> tuple[float, float, bool]:
     major = any(x in symbol.upper() for x in ("ETH", "BTC", "USDC"))
     return _parse_meta(pool_meta, symbol, major)
 
 
-def _parse_meta(pool_meta: str | None, symbol: str, major: bool) -> tuple[float, float]:
-    text = f"{pool_meta or ''} {symbol}"
-    for label, val in [
-        ("0.01%", 0.0001),
-        ("0.05%", 0.0005),
-        ("0.30%", 0.003),
-        ("0.3%", 0.003),
-        ("1.00%", 0.01),
-        ("1%", 0.01),
-    ]:
-        if label in text:
-            return val, val * 100
-    dec = parse_fee_tier_from_name(symbol, major)
-    return dec, dec * 100
+def _parse_meta(pool_meta: str | None, symbol: str, major: bool) -> tuple[float, float, bool]:
+    dec, estimated = parse_fee_tier_detailed(f"{pool_meta or ''} {symbol}")
+    return dec, dec * 100, estimated
 
 
 async def scan_defillama(
@@ -118,7 +107,7 @@ async def scan_defillama(
         t0 = parts[0].upper() if parts else "UNK"
         t1 = parts[1].upper() if len(parts) > 1 else "UNK"
         chain_slug = _chain_slug(chain)
-        fee_dec, fee_pct = _fee_from_meta(meta if isinstance(meta, str) else str(meta), symbol)
+        fee_dec, fee_pct, fee_estimated = _fee_from_meta(meta if isinstance(meta, str) else str(meta), symbol)
         addr0 = underlying[0] if len(underlying) > 0 else ""
         addr1 = underlying[1] if len(underlying) > 1 else ""
         pool_addr = sanitize_pool_address(chain_slug, pool_id if pool_id.startswith("0x") else "")
@@ -157,6 +146,7 @@ async def scan_defillama(
                 "wash_trade_flag": False,
                 "fee_tier": fee_dec,
                 "fee_tier_pct": fee_pct,
+                "fee_estimated": fee_estimated,
                 "fee_apr": apy_base,
                 "reward_apr": apy_reward,
                 "apy_base": apy_base,

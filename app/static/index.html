@@ -2,7 +2,11 @@
 <html lang="en" dir="ltr" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
   <title>lp-alpha-radar</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -67,6 +71,9 @@
         </div>
         <div class="flex flex-wrap gap-1 w-full" id="filterPills">
           <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
+          <button type="button" data-preset="watch" class="preset-pill px-2 py-1 rounded border border-border">★ Watchlist</button>
+          <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Hidden Gems</button>
+          <button type="button" data-preset="diverse" class="preset-pill px-2 py-1 rounded border border-border">Diverse (Top 3/Chain)</button>
           <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat / Aerodrome</button>
           <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Hidden Gems</button>
           <button type="button" data-preset="hedge" class="preset-pill px-2 py-1 rounded border border-border">Lighter/HL Hedgeable</button>
@@ -105,7 +112,14 @@
 
     <!-- Tab 2 -->
     <section id="tab-calculator" class="tab-panel hidden">
+      <div id="portfolioBar" class="mb-3 flex flex-wrap gap-2 items-end text-[10px] border border-border rounded p-2">
+        <label>Total Capital $<input id="pfTotal" type="number" class="bg-panel border border-border rounded px-1 w-24" value="100000" /></label>
+        <label>Deployed $<input id="pfDeployed" type="number" class="bg-panel border border-border rounded px-1 w-24" value="0" /></label>
+        <span id="pfPositions" class="text-slate-400">Active positions: —</span>
+        <span id="pfFree" class="text-slate-400"></span>
+      </div>
       <div id="goBanner" class="hidden mb-4 p-4 rounded border text-center text-xl font-bold"></div>
+      <div id="simBox" class="hidden mb-3 border border-border rounded p-3 text-[11px] space-y-1"></div>
       <div class="grid md:grid-cols-2 gap-4 mb-4">
         <div class="border border-border rounded p-3 space-y-2" id="calcMeta">
           <p class="text-slate-500">Select a pool from Tab 1</p>
@@ -127,6 +141,11 @@
           <label class="block">LP capital USD <input id="calcLp" type="number" value="10000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">P_a (lower) <input id="calcPa" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">P_b (upper) <input id="calcPb" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
+          <div class="flex flex-wrap gap-1 text-[10px]">
+            <button type="button" class="range-preset border border-border px-2 py-1 rounded" data-band="0.02">Tight ±2%</button>
+            <button type="button" class="range-preset border border-border px-2 py-1 rounded" data-band="0.05">Standard ±5%</button>
+            <button type="button" class="range-preset border border-border px-2 py-1 rounded" data-band="0.12">Wide ±12%</button>
+          </div>
           <label class="block">Portfolio total <input id="calcPort" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">Free cash <input id="calcFree" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
           <label class="block">Open positions <input id="calcOpen" type="number" value="0" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
@@ -180,6 +199,20 @@ let scanMeta = {};
 let activePreset = 'all';
 let activeCategory = 'all';
 const LS_POS_KEY = 'lp-alpha-radar-positions-v2';
+const LS_WATCH = 'lp-alpha-radar-watch';
+const LS_PF = 'lp-alpha-radar-portfolio';
+
+function watchSet() {
+  try { return new Set(JSON.parse(localStorage.getItem(LS_WATCH) || '[]')); }
+  catch { return new Set(); }
+}
+function toggleWatch(id) {
+  const s = watchSet();
+  if (s.has(id)) s.delete(id); else s.add(id);
+  localStorage.setItem(LS_WATCH, JSON.stringify([...s]));
+  renderPools();
+}
+function poolKey(p) { return p.pool_id || `${p.chain}:${p.pool_address || p.name}`; }
 
 const $ = (id) => document.getElementById(id);
 
@@ -301,6 +334,7 @@ function fmt(n, d=1) {
 function filteredPools() {
   const q = ($('searchBox').value || '').toLowerCase();
   return pools.filter(p => {
+    if (activePreset === 'watch' && !watchSet().has(poolKey(p))) return false;
     if (activePreset === 'gems' && !p.is_hidden_gem) return false;
     if (activePreset === 'hedge' && !(p.hedge && p.hedge.hedgeable)) return false;
     if (activePreset === 'nofreeze' && p.freeze_risk) return false;
@@ -313,6 +347,11 @@ function filteredPools() {
     let va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
     if (sortKey === 'fee_reward_apr') { va = a.fee_reward_apr ?? (a.fee_apr||0)+(a.reward_apr||0); vb = b.fee_reward_apr ?? (b.fee_apr||0)+(b.reward_apr||0); }
     return sortAsc ? va - vb : vb - va;
+  }).filter((p, _i, arr) => {
+    if (activePreset !== 'diverse') return true;
+    const chain = p.chain || '';
+    const seen = arr.filter(x => x.chain === chain);
+    return seen.indexOf(p) < 3;
   });
 }
 
@@ -325,7 +364,8 @@ function renderMobileCards() {
     const card = document.createElement('div');
     card.className = 'border border-border rounded p-3 space-y-1';
     card.innerHTML = `
-      <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span></div>
+      <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span>
+        <button class="m-star text-amber-300">${watchSet().has(poolKey(p))?'★':'☆'}</button></div>
       <div class="text-slate-500">${esc(p.chain)} · ${esc(p.dex)} · TVL ${fmt(p.tvl_usd)}</div>
       <div>Net ${(p.net_apr||0).toFixed(1)}% · Eff ${(p.effective_apr||p.total_apr||0).toFixed(1)}%</div>
       <div class="text-[10px]">${esc(p.category||'')} · ${esc((p.risk_tags||[]).join(' '))}</div>
@@ -334,11 +374,16 @@ function renderMobileCards() {
       <div class="text-[10px]">${poolLinkRow(p)}</div>
       <div class="flex flex-wrap gap-2 pt-1">
         ${p.contract_verified?`<button class="text-cyan-400 m-copy">Copy 0x…</button>`:''}
+        <button class="text-emerald-400 m-sim">Simulate</button>
         <button class="text-slate-300 m-contract">Contracts</button>
         <button class="text-cyan-400 m-hedge">Hedge</button>
       </div>`;
     const mc = card.querySelector('.m-copy');
     if (mc) mc.onclick = () => copyText(p.pool_address);
+    const ms = card.querySelector('.m-star');
+    if (ms) ms.onclick = () => toggleWatch(poolKey(p));
+    const msim = card.querySelector('.m-sim');
+    if (msim) msim.onclick = () => openCalculator(p);
     card.querySelector('.m-contract').onclick = () => openContracts(p);
     card.querySelector('.m-hedge').onclick = () => openCalculator(p);
     wrap.appendChild(card);
@@ -373,10 +418,13 @@ function renderPools() {
       </td>
       <td class="p-2 text-[10px] text-amber-500/90">${esc(risk)}</td>
       <td class="p-2 space-y-1">
-        <button class="text-cyan-400 underline btn-hedge block touch-manipulation">Hedge</button>
+        <button class="text-cyan-400 underline btn-hedge block touch-manipulation">Simulate / Go-NoGo</button>
+        <button class="text-amber-300 btn-star">${watchSet().has(poolKey(p))?'★':'☆'}</button>
         <button class="text-slate-300 underline btn-contract block touch-manipulation">Contracts</button>
       </td>`;
     tr.querySelector('.btn-hedge').onclick = () => openCalculator(p);
+    const st = tr.querySelector('.btn-star');
+    if (st) st.onclick = () => toggleWatch(poolKey(p));
     tr.querySelector('.btn-contract').onclick = () => openContracts(p);
     const cpy = tr.querySelector('.btn-copy-addr');
     if (cpy) cpy.onclick = () => copyText(p.pool_address || '');
@@ -474,9 +522,19 @@ async function runCalc() {
     ban.textContent = 'NO-GO: ' + (j.violations||[]).join('; ');
   }
   $('calcWarnings').textContent = (j.warnings||[]).join(' · ');
-  const s = j.snapshot || {};
+  const snap = j.snapshot || {};
+  if (j.simulation) {
+    const sim = j.simulation;
+    const box = $('simBox');
+    box.classList.remove('hidden');
+    box.innerHTML = `<b>CLMM range</b> mult ${sim.concentration_multiplier} · concentrated APR ${sim.concentrated_apr}%<br/>
+      Daily $${sim.daily_yield_usd} · Weekly $${sim.weekly_yield_usd}<br/>
+      IL -10% ${sim.il_m10_pct}% ($${sim.il_m10_usd}) · -20% ${sim.il_m20_pct}% · +20% ${sim.il_p20_pct}% · +50% ${sim.il_p50_pct}%<br/>
+      Break-even days (offset -10% IL): ${sim.break_even_days}<br/>
+      Max allowed USD: ${j.max_allowed_usd} · Optional short units: ${(snap.short_units||0).toFixed(4)}`;
+  }
   $('calcMetrics').innerHTML = ['short_units','short_usd','isolated_margin_usd','liquidation_price','delta_drift_pct','range_status'].map(k =>
-    `<div class="border border-border p-2 rounded"><span class="text-slate-500">${k}</span><br/>${typeof s[k]==='number'?s[k].toFixed(4):s[k]}</div>`).join('');
+    `<div class="border border-border p-2 rounded"><span class="text-slate-500">${k}</span><br/>${typeof snap[k]==='number'?snap[k].toFixed(4):snap[k]}</div>`).join('');
   const lb = $('ladderBody');
   lb.innerHTML = '';
   (j.ladder||[]).forEach(row => {
@@ -561,8 +619,9 @@ async function loadPositions() {
       </div>
       <div class="text-slate-500">${esc(p.chain)} · ${esc(p.pricing_mode||'usd')} ${esc(p.base_ticker||p.hedge_ticker||'')}/${esc(p.quote_ticker||'USD')}</div>
       ${alerts}
-      <div class="${statusColor}">${esc(p.range_status)} · mark ${(p.mark_px||0).toFixed(2)}</div>
-      <div class="h-2 bg-slate-800 rounded relative"><div class="absolute h-2 bg-cyan-600 rounded" style="width:${barPct}%"></div></div>
+      <div class="${statusColor}">${esc(p.range_status)} · mark ${(p.mark_px||0).toFixed(4)} · lower ${(p.dist_to_lower_pct||0).toFixed(1)}% · upper ${(p.dist_to_upper_pct||0).toFixed(1)}%</div>
+      <div class="h-2 bg-slate-800 rounded relative"><div class="absolute top-0 h-2 w-0.5 bg-amber-300" style="left:${barPct}%"></div></div>
+      <div class="text-cyan-300">${esc(p.hedge_action||'')}</div>
       <div class="grid grid-cols-2 gap-1 text-[10px]">
         <div>Δ drift ${(p.delta_drift_pct||0).toFixed(2)}%</div>
         <div>Funding ${(p.funding_apr||0).toFixed(1)}%</div>
@@ -679,6 +738,29 @@ $('importFile').onchange = async (e) => {
   loadPositions();
 };
 setInterval(() => { tickCountdown(); }, 1000);
+function syncPortfolioBar() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(LS_PF) || '{}');
+    if (saved.total) $('pfTotal').value = saved.total;
+    if (saved.deployed != null) $('pfDeployed').value = saved.deployed;
+  } catch { /* noop */ }
+  const total = +$('pfTotal').value || 0;
+  const deployed = +$('pfDeployed').value || 0;
+  const free = Math.max(0, total - deployed);
+  $('pfFree').textContent = `Free reserve $${free.toFixed(0)} (${total? (free/total*100).toFixed(1):0}%)`;
+  if ($('calcPort')) $('calcPort').value = total;
+  if ($('calcFree')) $('calcFree').value = free;
+  localStorage.setItem(LS_PF, JSON.stringify({ total, deployed }));
+}
+$('pfTotal').onchange = syncPortfolioBar;
+$('pfDeployed').onchange = syncPortfolioBar;
+syncPortfolioBar();
+document.querySelectorAll('.range-preset').forEach(btn => btn.onclick = () => {
+  const mark = selectedPool?.hedge?.mark_px || (+$('calcPa').value && +$('calcPb').value ? (+$('calcPa').value + +$('calcPb').value) / 2 : 100);
+  const b = +btn.dataset.band;
+  $('calcPa').value = (mark * (1 - b)).toFixed(6);
+  $('calcPb').value = (mark * (1 + b)).toFixed(6);
+});
 $('btnCalc').onclick = runCalc;
 $('btnSave').onclick = savePosition;
 $('btnPosRefresh').onclick = loadPositions;
