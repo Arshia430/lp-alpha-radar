@@ -55,6 +55,7 @@ GECKO_NETWORKS: list[str] = [
     "optimism",
     "sonic",
     "unichain",
+    "bsc",
 ]
 
 DEFILLAMA_CHAIN_NAMES: frozenset[str] = frozenset(
@@ -106,12 +107,8 @@ VFAT_SUPPORTED_DEX_KEYWORDS: tuple[str, ...] = (
 GECKO_PRIORITY_DEXES: list[tuple[str, str]] = [
     ("base", "aerodrome-slipstream"),
     ("base", "aerodrome-base"),
-    ("hyperevm", "projectx"),
-    ("hyperevm", "hyperswap"),
     ("hyperevm", "kittenswap"),
     ("avax", "pharaoh-exchange"),
-    ("avax", "pharaoh-v2"),
-    ("arbitrum", "uniswap-v3-arbitrum"),
     ("arbitrum", "camelot-v3"),
     ("arbitrum", "ramses-v2"),
 ]

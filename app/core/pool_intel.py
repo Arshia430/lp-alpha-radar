@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD
+from app.core.validators import is_valid_evm_address, is_valid_pool_contract, is_valid_solana_address
 
 DEXSCREENER_CHAIN: dict[str, str] = {
     "hyperevm": "hyperevm",
@@ -20,6 +21,8 @@ DEXSCREENER_CHAIN: dict[str, str] = {
     "solana": "solana",
     "bsc": "bsc",
     "berachain": "berachain",
+    "monad": "monad",
+    "sui": "sui",
 }
 
 UNISWAP_CHAIN: dict[str, str] = {
@@ -30,7 +33,14 @@ UNISWAP_CHAIN: dict[str, str] = {
     "avax": "avalanche",
     "optimism": "optimism",
     "unichain": "unichain",
+    "bsc": "bnb",
+}
+
+PCS_CHAIN: dict[str, str] = {
     "bsc": "bsc",
+    "base": "base",
+    "arbitrum": "arbitrum",
+    "eth": "ethereum",
 }
 
 EXPLORER_BASE: dict[str, str] = {
@@ -47,7 +57,7 @@ EXPLORER_BASE: dict[str, str] = {
 
 
 def explorer_url(chain: str, address: str) -> str | None:
-    if not address or not address.startswith("0x"):
+    if not is_valid_evm_address(address):
         return None
     tpl = EXPLORER_BASE.get(chain.lower())
     if not tpl:
@@ -56,65 +66,98 @@ def explorer_url(chain: str, address: str) -> str | None:
 
 
 def dexscreener_url(chain: str, pool_address: str) -> str | None:
-    if not pool_address or not pool_address.startswith("0x"):
+    if not is_valid_pool_contract(chain, pool_address):
         return None
     slug = DEXSCREENER_CHAIN.get(chain.lower(), chain.lower())
     return f"https://dexscreener.com/{slug}/{pool_address}"
 
 
-def geckoterminal_url(chain: str, pool_address: str) -> str | None:
-    if not pool_address:
+def defillama_yield_url(pool_uuid: str | None) -> str | None:
+    if not pool_uuid or not str(pool_uuid).strip():
         return None
-    return f"https://www.geckoterminal.com/{chain.lower()}/pools/{pool_address}"
-
-
-VFAT_URL = "https://vfat.io/yield"
+    pid = str(pool_uuid).strip()
+    return f"https://defillama.com/yields/pool/{pid}"
 
 
 def direct_pool_url(pool: dict[str, Any]) -> str | None:
-    """Deep link to open the pool/vault in its native UI."""
-    dex = str(pool.get("dex") or "").lower()
-    name = str(pool.get("name") or "").lower()
-    chain = str(pool.get("chain") or "").lower()
+    """Deep link using exact dex_id + verified pool_address."""
+    dex = str(pool.get("dex_id") or pool.get("dex") or "").lower()
+    chain = str(pool.get("chain") or pool.get("gecko_network") or "").lower()
     addr = str(pool.get("pool_address") or "")
-    t0 = str(pool.get("token0_symbol") or pool.get("token0") or "")
-    blob = f"{dex} {name}"
+    t0 = str(pool.get("token0_address") or pool.get("token0_symbol") or pool.get("token0") or "")
+    category = pool.get("category") or CATEGORY_CLMM
+    llid = pool.get("defillama_pool_id")
 
-    if "uniswap" in blob and addr.startswith("0x"):
+    if category in (CATEGORY_YIELD, CATEGORY_LENDING):
+        if "pendle" in dex:
+            return "https://app.pendle.finance/trade/markets"
+        if "gmx" in dex:
+            return "https://app.gmx.io/#/pools"
+        if "beefy" in dex:
+            return "https://app.beefy.com/"
+        if "aave" in dex:
+            return "https://app.aave.com/"
+        if "morpho" in dex:
+            return "https://app.morpho.org/"
+        if "curve" in dex:
+            return f"https://www.curve.finance/dex/{chain}/pools/"
+        return defillama_yield_url(llid)
+
+    if not is_valid_pool_contract(chain, addr):
+        return defillama_yield_url(llid) or pool.get("dexscreener_url")
+
+    if "uniswap" in dex:
         uni = UNISWAP_CHAIN.get(chain, chain)
         return f"https://app.uniswap.org/explore/pools/{uni}/{addr}"
-    if "aerodrome" in blob:
-        if addr.startswith("0x"):
-            return f"https://aerodrome.finance/deposit?pool={addr}"
-        return f"https://aerodrome.finance/liquidity?query={t0}"
-    if "velodrome" in blob:
-        return f"https://velodrome.finance/liquidity?query={t0}"
-    if "pancake" in blob:
-        return "https://pancakeswap.finance/liquidity/pools"
-    if "raydium" in blob:
-        q = addr if addr else t0
-        return f"https://raydium.io/clmm/pools/?search={q}"
-    if "meteora" in blob and addr:
+    if "aerodrome" in dex:
+        return f"https://aerodrome.finance/liquidity?query={addr}"
+    if "velodrome" in dex:
+        return f"https://velodrome.finance/liquidity?query={addr}"
+    if "pancake" in dex:
+        pcs = PCS_CHAIN.get(chain, chain)
+        return f"https://pancakeswap.finance/liquidity/pool/{pcs}/{addr}"
+    if "raydium" in dex:
+        return f"https://raydium.io/clmm/pools/?search={addr}"
+    if "meteora" in dex:
         return f"https://app.meteora.ag/dlmm/{addr}"
-    if "orca" in blob:
+    if "orca" in dex and t0:
         return f"https://www.orca.so/pools?tokens={t0}"
-    if "pendle" in blob:
-        return "https://app.pendle.finance/trade/markets"
-    if "gmx" in blob:
-        return "https://app.gmx.io/#/pools"
-    if "beefy" in blob:
-        return "https://app.beefy.com/"
-    if "aave" in blob:
-        return "https://app.aave.com/"
-    if "morpho" in blob:
-        return "https://app.morpho.org/"
-    if "curve" in blob:
-        return f"https://www.curve.finance/dex/{chain}/pools/"
-    ds = pool.get("dexscreener_url") or dexscreener_url(chain, addr)
-    if ds:
-        return ds
-    gt = pool.get("geckoterminal_url") or geckoterminal_url(chain, addr)
-    return gt
+    if any(k in dex for k in ("projectx", "hyperswap", "kittenswap", "pharaoh", "shadow", "camelot", "ramses")):
+        if pool.get("dexscreener_url"):
+            return pool["dexscreener_url"]
+    return pool.get("dexscreener_url")
+
+
+def build_verified_links(pool: dict[str, Any]) -> dict[str, Any]:
+    """Attach verified URLs; null out unverified contract links."""
+    category = pool.get("category") or CATEGORY_CLMM
+    chain = str(pool.get("chain") or "")
+    addr = pool.get("pool_address")
+    verified_contract = is_valid_pool_contract(chain, addr)
+
+    if category in (CATEGORY_YIELD, CATEGORY_LENDING):
+        pool["pool_address"] = None
+        pool["explorer_url"] = None
+        pool["dexscreener_url"] = None
+        pool["geckoterminal_url"] = None
+        pool["contract_verified"] = False
+    else:
+        if not verified_contract:
+            pool["pool_address"] = None
+            pool["explorer_url"] = None
+            pool["dexscreener_url"] = pool.get("dexscreener_url") if pool.get("dexscreener_verified") else None
+            if not pool.get("geckoterminal_verified"):
+                pool["geckoterminal_url"] = None
+        else:
+            pool["explorer_url"] = explorer_url(chain, str(addr)) if is_valid_evm_address(str(addr)) else None
+            if not pool.get("dexscreener_url"):
+                pool["dexscreener_url"] = dexscreener_url(chain, str(addr))
+        pool["contract_verified"] = verified_contract
+
+    pool["direct_pool_url"] = direct_pool_url(pool)
+    if not pool.get("vfat_supported") or not pool.get("vfat_url"):
+        pool["vfat_url"] = None
+    return pool
 
 
 def wash_trade_flag(
@@ -159,6 +202,7 @@ def richness_score(record: dict[str, Any]) -> int:
         "buys_24h",
         "explorer_url",
         "underlying_tokens",
+        "geckoterminal_verified",
     ):
         if record.get(key):
             score += 1
@@ -175,6 +219,8 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     for k, v in b.items():
         if v is None or v == "" or v == 0:
             continue
+        if k == "geckoterminal_url" and not b.get("geckoterminal_verified"):
+            continue
         if k not in out or out[k] in (None, "", 0, False, []):
             out[k] = v
         elif k == "sources":
@@ -190,11 +236,13 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     if out.get("sources"):
         sources = list(set(sources + out["sources"]))
     out["sources"] = sources
+    if out.get("geckoterminal_verified"):
+        out["geckoterminal_url"] = a.get("geckoterminal_url") or b.get("geckoterminal_url")
     return out
 
 
 def infer_quote_ticker(token0: str, token1: str, pair_type: str) -> str:
-    from app.config import is_stable, perp_ticker
+    from app.config import perp_ticker
 
     if pair_type == "volatile_stable":
         return "USD"
@@ -225,9 +273,7 @@ def passes_phantom_filter(pool: dict[str, Any], category: str) -> bool:
     if category == CATEGORY_CLMM:
         if tvl < TVL_TRAP_MIN:
             return False
-        if vol > 0 and vol < VOL_MIN_CLMM_USD:
-            return False
-        if pool.get("source") == "geckoterminal" and vol < VOL_MIN_CLMM_USD:
+        if vol < VOL_MIN_CLMM_USD:
             return False
         return True
     if category in (CATEGORY_YIELD, CATEGORY_LENDING):

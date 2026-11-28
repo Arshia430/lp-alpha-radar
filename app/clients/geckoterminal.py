@@ -9,24 +9,34 @@ from typing import Any
 from app.clients.http_client import safe_get_json_detail
 from app.core.categories import CATEGORY_CLMM
 from app.config import (
-    GECKO_NETWORKS,
-    GECKO_PRIORITY_DEXES,
     is_ve33_dex,
     is_vfat_supported_dex,
     parse_fee_tier_from_name,
 )
-from app.core.pool_intel import (
-    dexscreener_url,
-    explorer_url,
-    geckoterminal_url,
-    merge_pool_records,
-    pool_age_days,
-    wash_trade_flag,
-)
+from app.core.pool_intel import dexscreener_url, explorer_url, merge_pool_records, pool_age_days, wash_trade_flag
+from app.core.validators import is_valid_evm_address, is_valid_pool_contract, is_valid_solana_address
 
-_SEM = asyncio.Semaphore(2)
-_DELAY = 0.35
+_SEM = asyncio.Semaphore(1)
+_DELAY = 2.1
+_GECKO_RETRIES = 2
+_MAX_GECKO_NETWORKS = 8
 INCLUDE = "include=base_token,quote_token,dex"
+
+GECKO_NETWORK_PRIORITY: tuple[str, ...] = (
+    "monad",
+    "hyperevm",
+    "base",
+    "arbitrum",
+    "avax",
+    "eth",
+    "solana",
+    "optimism",
+    "sonic",
+    "unichain",
+    "bsc",
+    "berachain",
+    "sui",
+)
 
 _last_scan_error: str | None = None
 _last_scan_count: int = 0
@@ -71,6 +81,28 @@ def _parse_pair_name(name: str) -> tuple[str, str]:
     return "UNK", "UNK"
 
 
+def _parse_gecko_identity(
+    item: dict[str, Any],
+    fallback_network: str,
+    attrs: dict[str, Any],
+) -> tuple[str, str, str | None]:
+    raw_id = str(item.get("id") or "")
+    gecko_network = fallback_network
+    pool_addr = ""
+    if "_" in raw_id:
+        gecko_network, pool_addr = raw_id.split("_", 1)
+    attr_addr = str(attrs.get("address") or "").strip()
+    if attr_addr:
+        if not pool_addr or (
+            pool_addr.lower() != attr_addr.lower() and is_valid_pool_contract(gecko_network, attr_addr)
+        ):
+            pool_addr = attr_addr
+    gecko_url: str | None = None
+    if pool_addr and is_valid_pool_contract(gecko_network, pool_addr):
+        gecko_url = f"https://www.geckoterminal.com/{gecko_network}/pools/{pool_addr}"
+    return gecko_network, pool_addr, gecko_url
+
+
 def _fee_from_name_or_meta(name: str, pool_meta: str | None, major: bool) -> tuple[float, float]:
     """Return (fee_decimal, fee_tier_pct display)."""
     combined = f"{name} {pool_meta or ''}".lower()
@@ -95,7 +127,7 @@ async def _fetch_dex_payload(network: str, dex_slug: str) -> dict[str, Any] | No
             f"https://api.geckoterminal.com/api/v2/networks/{network}"
             f"/dexes/{dex_slug}/pools?{INCLUDE}&page=1"
         )
-        data, err = await safe_get_json_detail(url)
+        data, err = await safe_get_json_detail(url, retries=_GECKO_RETRIES, backoff_s=2.0)
         if err:
             return {"error": err, "data": [], "included": []}
         if not isinstance(data, dict):
@@ -117,7 +149,7 @@ async def _fetch_network_payload(network: str, trending: bool = False) -> dict[s
                 f"https://api.geckoterminal.com/api/v2/networks/{network}"
                 f"/pools?{INCLUDE}&sort=h24_volume_usd_desc&page=1"
             )
-        data, err = await safe_get_json_detail(url)
+        data, err = await safe_get_json_detail(url, retries=_GECKO_RETRIES, backoff_s=2.0)
         if err:
             return {"error": err, "data": [], "included": []}
         if not isinstance(data, dict):
@@ -141,11 +173,9 @@ def _pool_record(
     fb0, fb1 = _parse_pair_name(name)
     t0 = _token_fields(included_idx.get(base_id), fb0)
     t1 = _token_fields(included_idx.get(quote_id), fb1)
-    pool_addr = (attrs.get("address") or "").strip()
-    if not pool_addr.startswith("0x"):
-        raw = item.get("id") or ""
-        if isinstance(raw, str) and raw.startswith("0x"):
-            pool_addr = raw.split("_")[-1] if "_" in raw else raw
+    gecko_network, pool_addr, gecko_url = _parse_gecko_identity(item, network, attrs)
+    if not is_valid_pool_contract(gecko_network, pool_addr):
+        return None
     tvl = float(attrs.get("reserve_in_usd") or 0)
     vol = float(
         (attrs.get("volume_usd") or {}).get("h24")
@@ -172,9 +202,11 @@ def _pool_record(
     wash = wash_trade_flag(buys, sells, buyers, sellers)
     return {
         "source": "geckoterminal",
-        "pool_id": f"gt:{network}:{pool_addr.lower()}",
-        "chain": network,
+        "pool_id": f"gt:{gecko_network}:{pool_addr.lower() if pool_addr.startswith('0x') else pool_addr}",
+        "chain": gecko_network,
+        "gecko_network": gecko_network,
         "dex": dex_id,
+        "dex_id": dex_id,
         "category": CATEGORY_CLMM,
         "name": name,
         "token0": t0["symbol"],
@@ -207,28 +239,75 @@ def _pool_record(
         "pool_age_days": age,
         "is_new_pool": bool(age is not None and age < 7),
         "price_change_24h_pct": price_chg,
-        "explorer_url": explorer_url(network, pool_addr),
-        "dexscreener_url": dexscreener_url(network, pool_addr),
-        "geckoterminal_url": geckoterminal_url(network, pool_addr),
-        "vfat_url": "https://vfat.io/yield",
+        "explorer_url": explorer_url(gecko_network, pool_addr) if is_valid_evm_address(pool_addr) else None,
+        "dexscreener_url": dexscreener_url(gecko_network, pool_addr) if is_valid_evm_address(pool_addr) else (
+            dexscreener_url(gecko_network, pool_addr) if is_valid_solana_address(pool_addr) else None
+        ),
+        "geckoterminal_url": gecko_url,
+        "geckoterminal_verified": bool(gecko_url),
+        "vfat_url": (
+            f"https://vfat.io/yield?search={pool_addr}"
+            if is_vfat_supported_dex(dex_id, name=name)
+            else None
+        ),
         "vfat_supported": is_vfat_supported_dex(dex_id, name=name),
         "is_ve33_dex": is_ve33_dex(dex_id, name=name),
     }
 
 
+async def fetch_live_network_ids() -> list[str]:
+    url = "https://api.geckoterminal.com/api/v2/networks?page=1"
+    async with _SEM:
+        await asyncio.sleep(_DELAY)
+        data, err = await safe_get_json_detail(url, retries=_GECKO_RETRIES, backoff_s=2.0)
+    if err or not isinstance(data, dict):
+        return list(GECKO_NETWORK_PRIORITY)
+    return [
+        str((row.get("id") or "")).strip()
+        for row in (data.get("data") or [])
+        if isinstance(row, dict) and row.get("id")
+    ]
+
+
+async def pick_scan_networks(max_n: int = _MAX_GECKO_NETWORKS) -> list[str]:
+    live = set(await fetch_live_network_ids())
+    picked: list[str] = []
+    for net in GECKO_NETWORK_PRIORITY:
+        if net in live and net not in picked:
+            picked.append(net)
+        if len(picked) >= max_n:
+            return picked
+    majors_fallback = ("base", "arbitrum", "eth", "avax", "solana", "bsc", "optimism")
+    for net in majors_fallback:
+        if net in live and net not in picked:
+            picked.append(net)
+        if len(picked) >= max_n:
+            return picked
+    return picked
+
+
 async def scan_geckoterminal(
     networks: list[str] | None = None,
+    *,
+    max_networks: int = _MAX_GECKO_NETWORKS,
+    volume_only: bool = True,
+    skip_network_discovery: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     global _last_scan_error, _last_scan_count
-    nets = networks or GECKO_NETWORKS
-    tasks = []
-    dex_queries = list(GECKO_PRIORITY_DEXES)
+    if networks is None and skip_network_discovery:
+        nets = list(GECKO_NETWORK_PRIORITY)[:max_networks]
+    elif networks is None:
+        nets = await pick_scan_networks(max_n=max_networks)
+    else:
+        live = set(await fetch_live_network_ids())
+        nets = [n for n in networks if n in live][:max_networks]
+    if not nets:
+        nets = list(GECKO_NETWORK_PRIORITY)[:max_networks]
+    results: list[Any] = []
     for n in nets:
-        tasks.append(_fetch_network_payload(n, False))
-        tasks.append(_fetch_network_payload(n, True))
-    for network, dex_slug in dex_queries:
-        tasks.append(_fetch_dex_payload(network, dex_slug))
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+        results.append(await _fetch_network_payload(n, False))
+        if not volume_only:
+            results.append(await _fetch_network_payload(n, True))
     pools_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     errors: list[str] = []
     def _ingest_batch(network: str, batch: Any) -> None:
@@ -246,20 +325,16 @@ async def scan_geckoterminal(
             rec = _pool_record(network, item, included_idx)
             if not rec or not rec.get("pool_address"):
                 continue
-            key = (network, rec["pool_address"].lower())
+            gnet = rec.get("gecko_network") or network
+            addr_key = rec["pool_address"].lower() if str(rec["pool_address"]).startswith("0x") else rec["pool_address"]
+            key = (gnet, addr_key)
             if key in pools_by_key:
                 pools_by_key[key] = merge_pool_records(pools_by_key[key], rec)
             else:
                 pools_by_key[key] = rec
 
-    idx = 0
-    for n in nets:
-        for _trending in (False, True):
-            _ingest_batch(n, results[idx])
-            idx += 1
-    for network, _dex_slug in dex_queries:
-        _ingest_batch(network, results[idx])
-        idx += 1
+    for idx, n in enumerate(nets):
+        _ingest_batch(n, results[idx])
 
     pools = list(pools_by_key.values())
     _last_scan_count = len(pools)

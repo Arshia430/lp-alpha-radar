@@ -10,14 +10,20 @@ from fastapi.testclient import TestClient
 
 from app.cache import SCAN_CACHE, cache_meta
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
+from app.clients.geckoterminal import _parse_gecko_identity
 from app.core.pool_intel import (
     dexscreener_url,
     direct_pool_url,
     explorer_url,
-    geckoterminal_url,
     live_ratio_price,
     truncate_address,
     wash_trade_flag,
+)
+from app.core.validators import (
+    is_defillama_uuid,
+    is_valid_evm_address,
+    is_valid_pool_contract,
+    sanitize_pool_address,
 )
 from app.scanner import alpha_score, enrich_pool
 from app.core.risk_engine import unverified_token_risk
@@ -88,8 +94,27 @@ def test_explorer_and_dexscreener_urls() -> None:
     addr = "0x1234567890123456789012345678901234567890"
     assert explorer_url("base", addr) == f"https://basescan.org/address/{addr}"
     assert dexscreener_url("avax", addr) == f"https://dexscreener.com/avalanche/{addr}"
-    assert geckoterminal_url("hyperevm", addr).endswith(addr)
     assert truncate_address(addr) == "0x1234...7890"
+
+
+def test_contract_validators_reject_uuid() -> None:
+    uid = "747c1d2a-1111-2222-3333-444444444444"
+    assert is_defillama_uuid(uid)
+    assert not is_valid_pool_contract("base", uid)
+    assert sanitize_pool_address("base", uid) is None
+    assert is_valid_evm_address(addr := "0x1234567890123456789012345678901234567890")
+
+
+def test_gecko_identity_parse_url() -> None:
+    addr = "0x1234567890123456789012345678901234567890"
+    item = {
+        "id": f"base_{addr}",
+        "attributes": {"address": addr},
+    }
+    net, pool, url = _parse_gecko_identity(item, "eth", item["attributes"])
+    assert net == "base"
+    assert pool == addr
+    assert url == f"https://www.geckoterminal.com/base/pools/{addr}"
 
 
 def test_wash_trade_and_unverified_trap() -> None:
@@ -177,23 +202,30 @@ def test_direct_pool_urls() -> None:
         }
     )
     assert uni and "app.uniswap.org" in uni and addr in uni
+    sol = "7GCihgDB8fe6KNjn2MYtkzGU933zFuYKF6fK8iH8mK8d"
     met = direct_pool_url(
-        {"dex": "meteora", "chain": "solana", "pool_address": "SolPool123", "name": "SOL/USDC"}
+        {"dex": "meteora", "chain": "solana", "pool_address": sol, "name": "SOL/USDC"}
     )
-    assert met and "meteora" in met
+    assert met and "meteora" in met and sol in met
     aero = direct_pool_url(
-        {"dex": "aerodrome-slipstream", "chain": "base", "token0_symbol": "WETH", "name": "WETH/USDC"}
+        {
+            "dex": "aerodrome-slipstream",
+            "chain": "base",
+            "pool_address": addr,
+            "token0_symbol": "WETH",
+            "name": "WETH/USDC",
+        }
     )
-    assert aero and "aerodrome.finance" in aero
+    assert aero and "aerodrome.finance" in aero and addr in aero
     fb = direct_pool_url(
         {
             "dex": "unknown-dex",
             "chain": "base",
             "pool_address": addr,
-            "geckoterminal_url": geckoterminal_url("base", addr),
+            "dexscreener_url": dexscreener_url("base", addr),
         }
     )
-    assert fb and ("dexscreener" in fb or "geckoterminal" in fb)
+    assert fb and "dexscreener" in fb
 
 
 def test_category_classification() -> None:
@@ -231,6 +263,7 @@ def test_aerodrome_slipstream_reward_not_farm_trap() -> None:
         "dex": "aerodrome-slipstream",
         "name": "WETH/USDC",
         "chain": "base",
+        "pool_address": "0x1234567890123456789012345678901234567890",
         "fee_apr": 0.0,
         "reward_apr": 85.0,
         "apy_base": 0.0,

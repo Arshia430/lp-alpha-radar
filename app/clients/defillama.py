@@ -7,13 +7,15 @@ from typing import Any
 
 from app.clients.http_client import safe_get_json_detail
 from app.config import (
-    DEFILLAMA_CHAIN_NAMES,
+    TVL_MIN_LENDING_USD,
+    TVL_TRAP_MIN,
     is_ve33_dex,
     is_vfat_supported_dex,
     parse_fee_tier_from_name,
 )
-from app.core.categories import classify_category, protocol_matches_v3
+from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category, protocol_matches_v3
 from app.core.pool_intel import explorer_url
+from app.core.validators import is_valid_pool_contract, sanitize_pool_address
 
 YIELDS_URL = "https://yields.llama.fi/pools"
 
@@ -29,11 +31,26 @@ def _chain_slug(chain: str) -> str:
     c = chain.lower().replace(" ", "")
     mapping = {
         "hyperliquid": "hyperevm",
+        "hyperevm": "hyperevm",
         "avalanche": "avax",
         "ethereum": "eth",
         "binance": "bsc",
+        "monad": "monad",
+        "sui": "sui",
     }
     return mapping.get(c, c)
+
+
+def _passes_llama_gates(category: str, tvl: float, apy: float) -> bool:
+    if tvl <= 0:
+        return False
+    if category == CATEGORY_CLMM and tvl < TVL_TRAP_MIN:
+        return False
+    if category in (CATEGORY_YIELD, CATEGORY_LENDING) and tvl < TVL_MIN_LENDING_USD:
+        return False
+    if apy > 2000:
+        return False
+    return True
 
 
 def _fee_from_meta(pool_meta: str | None, symbol: str) -> tuple[float, float]:
@@ -57,7 +74,11 @@ def _parse_meta(pool_meta: str | None, symbol: str, major: bool) -> tuple[float,
     return dec, dec * 100
 
 
-async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
+async def scan_defillama(
+    *,
+    fast: bool = False,
+    max_pools: int | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
     global _last_scan_error, _last_scan_count
     data, err = await safe_get_json_detail(YIELDS_URL)
     if err or not data or not isinstance(data, dict):
@@ -68,7 +89,12 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
     pools: list[dict[str, Any]] = []
     for p in raw:
         chain = p.get("chain") or ""
-        if chain not in DEFILLAMA_CHAIN_NAMES:
+        if not chain:
+            continue
+        tvl_early = float(p.get("tvlUsd") or 0)
+        if fast and tvl_early < TVL_TRAP_MIN:
+            continue
+        if not fast and tvl_early < 1000:
             continue
         project = p.get("project") or ""
         stub = {"dex": project, "name": p.get("symbol") or project, "source": "defillama"}
@@ -80,7 +106,10 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
         apy_base = float(p.get("apyBase") or 0)
         apy_reward = float(p.get("apyReward") or 0)
         apy = float(p.get("apy") or apy_base + apy_reward)
+        if not _passes_llama_gates(category, tvl, apy):
+            continue
         pool_id = str(p.get("pool") or f"ll:{chain}:{project}:{symbol}")
+        defillama_pool_id = pool_id
         meta = p.get("poolMeta") or ""
         underlying = p.get("underlyingTokens") or []
         if not isinstance(underlying, list):
@@ -92,9 +121,7 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
         fee_dec, fee_pct = _fee_from_meta(meta if isinstance(meta, str) else str(meta), symbol)
         addr0 = underlying[0] if len(underlying) > 0 else ""
         addr1 = underlying[1] if len(underlying) > 1 else ""
-        pool_addr = pool_id if pool_id.startswith("0x") else ""
-        if re.match(r"^0x[a-fA-F0-9]{40}$", pool_id):
-            pool_addr = pool_id
+        pool_addr = sanitize_pool_address(chain_slug, pool_id if pool_id.startswith("0x") else "")
         pools.append(
             {
                 "source": "defillama",
@@ -113,7 +140,11 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
                 "token1_verified": bool(addr1),
                 "token0_price_usd": 0.0,
                 "token1_price_usd": 0.0,
-                "pool_address": pool_addr or pool_id,
+                "pool_address": pool_addr,
+                "defillama_pool_id": defillama_pool_id,
+                "geckoterminal_url": None,
+                "geckoterminal_verified": False,
+                "dexscreener_url": None,
                 "underlying_tokens": underlying,
                 "pool_meta": meta,
                 "tvl_usd": tvl,
@@ -132,13 +163,20 @@ async def scan_defillama() -> tuple[list[dict[str, Any]], str | None]:
                 "apy_reward": apy_reward,
                 "total_apy": apy,
                 "outlier": bool(p.get("outlier")),
-                "explorer_url": explorer_url(chain_slug, pool_addr) if pool_addr.startswith("0x") else None,
+                "explorer_url": explorer_url(chain_slug, pool_addr) if pool_addr else None,
                 "effective_apr": apy_base + apy_reward,
                 "is_ve33_dex": is_ve33_dex(project, project, symbol),
                 "vfat_supported": is_vfat_supported_dex(project, project, symbol),
-                "vfat_url": f"https://vfat.io/yield?search={symbol.replace(' ', '%20')}",
+                "vfat_url": (
+                    f"https://vfat.io/yield?search={symbol.replace(' ', '%20')}"
+                    if is_vfat_supported_dex(project, project, symbol)
+                    else None
+                ),
             }
         )
+    cap = max_pools if max_pools is not None else (400 if fast else 2500)
+    if len(pools) > cap:
+        pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:cap]
     _last_scan_count = len(pools)
     _last_scan_error = None
     return pools, None

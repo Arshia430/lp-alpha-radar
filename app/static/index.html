@@ -57,15 +57,6 @@
           <span class="text-slate-500">Chain</span>
           <select id="chainFilter" class="bg-panel border border-border rounded px-2 py-1">
             <option value="all">All</option>
-            <option value="hyperevm">hyperevm</option>
-            <option value="base">base</option>
-            <option value="arbitrum">arbitrum</option>
-            <option value="avax">avax</option>
-            <option value="sonic">sonic</option>
-            <option value="unichain">unichain</option>
-            <option value="eth">eth</option>
-            <option value="optimism">optimism</option>
-            <option value="solana">solana</option>
           </select>
         </label>
         <div class="flex flex-wrap gap-1 w-full" id="categoryPills">
@@ -192,9 +183,22 @@ const LS_POS_KEY = 'lp-alpha-radar-positions-v2';
 
 const $ = (id) => document.getElementById(id);
 
-function truncAddr(a) {
-  if (!a || a.length < 12) return a || '—';
+function truncAddr(a, verified=false) {
+  if (!verified || !a || a.length < 12) return verified ? (a || '—') : '—';
   return a.slice(0,6) + '...' + a.slice(-4);
+}
+
+function verifiedBadge(p) {
+  return p.contract_verified ? ' <span class="text-emerald-400">Verified ✓</span>' : '';
+}
+
+function poolLinkRow(p) {
+  const parts = [];
+  if (p.vfat_url) parts.push(linkBtn(p.vfat_url, 'vfat ↗'));
+  if (p.dexscreener_url) parts.push(linkBtn(p.dexscreener_url, 'DexScreener'));
+  if (p.geckoterminal_url && p.geckoterminal_verified) parts.push(linkBtn(p.geckoterminal_url, 'Gecko'));
+  if (p.explorer_url) parts.push(linkBtn(p.explorer_url, 'Explorer'));
+  return parts.join('');
 }
 
 function showToast(msg, ok=true) {
@@ -253,10 +257,13 @@ function openContracts(p) {
   const body = $('modalBody');
   const t0v = p.token0_verified ? 'Verified' : 'Unverified';
   const t1v = p.token1_verified ? 'Verified' : 'Unverified';
-  body.innerHTML = `
-    <p><b>Pool</b> <span class="text-slate-400">${esc(p.pool_address)}</span>
+  const poolLine = p.contract_verified
+    ? `<p><b>Pool</b> <span class="text-slate-400">${esc(p.pool_address)}</span> ${verifiedBadge(p)}
       <button class="text-cyan-400 ml-1 btn-copy" data-v="${esc(p.pool_address)}">Copy</button>
-      ${linkBtn(p.explorer_url,'Explorer')}</p>
+      ${linkBtn(p.explorer_url,'Explorer')}</p>`
+    : `<p><b>Pool</b> <span class="text-slate-400">No on-chain pair (yield/lending)</span></p>`;
+  body.innerHTML = `
+    ${poolLine}
     <p><b>Token0 ${esc(p.token0_symbol||p.token0)}</b> <span class="${p.token0_verified?'text-emerald-400':'text-red-400'}">${t0v}</span><br/>
       ${esc(p.token0_address||'—')} · $${(p.token0_price_usd||0).toFixed(4)}
       <button class="text-cyan-400 btn-copy" data-v="${esc(p.token0_address||'')}">Copy</button></p>
@@ -324,12 +331,14 @@ function renderMobileCards() {
       <div class="text-[10px]">${esc(p.category||'')} · ${esc((p.risk_tags||[]).join(' '))}</div>
       <div class="text-[10px] text-slate-400">${esc(p.optional_hedge||'No perp hedge (optional)')}</div>
       ${p.direct_pool_url?`<a href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener" class="text-emerald-400">Open Pool ↗</a>`:''}
+      <div class="text-[10px]">${poolLinkRow(p)}</div>
       <div class="flex flex-wrap gap-2 pt-1">
-        <button class="text-cyan-400 m-copy">Copy</button>
+        ${p.contract_verified?`<button class="text-cyan-400 m-copy">Copy 0x…</button>`:''}
         <button class="text-slate-300 m-contract">Contracts</button>
         <button class="text-cyan-400 m-hedge">Hedge</button>
       </div>`;
-    card.querySelector('.m-copy').onclick = () => copyText(p.pool_address);
+    const mc = card.querySelector('.m-copy');
+    if (mc) mc.onclick = () => copyText(p.pool_address);
     card.querySelector('.m-contract').onclick = () => openContracts(p);
     card.querySelector('.m-hedge').onclick = () => openCalculator(p);
     wrap.appendChild(card);
@@ -345,7 +354,7 @@ function renderPools() {
     const gem = p.is_hidden_gem ? '<span class="text-cyan-400">◆</span> ' : '';
     const risk = [...(p.risk_tags||[]), ...(p.trap_risk?['TRAP']:[])].join(' ');
     const h = p.hedge || {};
-    const addr = truncAddr(p.pool_address);
+    const addr = truncAddr(p.pool_address, p.contract_verified);
     tr.innerHTML = `
       <td class="p-2 font-bold ${p.alpha_score>=60?'text-cyan-300':''}">${p.alpha_score?.toFixed?.(0) ?? p.alpha_score}</td>
       <td class="p-2 min-w-[120px]">${gem}${esc(p.name)}<br/><span class="text-slate-500">${esc(p.dex)}</span></td>
@@ -356,11 +365,11 @@ function renderPools() {
       <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
       <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
       <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
-      <td class="p-2 text-[10px]"><code>${esc(addr)}</code>
-        <button class="text-cyan-400 btn-copy-addr">Copy</button></td>
+      <td class="p-2 text-[10px]"><code>${esc(addr)}</code>${verifiedBadge(p)}
+        ${p.contract_verified?'<button class="text-cyan-400 btn-copy-addr">Copy 0x…</button>':''}</td>
       <td class="p-2 text-[10px] space-y-1">
         ${p.direct_pool_url?`<a class="text-emerald-400 font-semibold block" href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener">Open Pool ↗</a>`:''}
-        <span class="hidden md:inline">${linkBtn(p.dexscreener_url,'DS')}${linkBtn(p.explorer_url,'Exp')}</span>
+        <span class="hidden md:inline">${poolLinkRow(p)}</span>
       </td>
       <td class="p-2 text-[10px] text-amber-500/90">${esc(risk)}</td>
       <td class="p-2 space-y-1">
@@ -369,13 +378,38 @@ function renderPools() {
       </td>`;
     tr.querySelector('.btn-hedge').onclick = () => openCalculator(p);
     tr.querySelector('.btn-contract').onclick = () => openContracts(p);
-    tr.querySelector('.btn-copy-addr').onclick = () => copyText(p.pool_address || '');
+    const cpy = tr.querySelector('.btn-copy-addr');
+    if (cpy) cpy.onclick = () => copyText(p.pool_address || '');
     body.appendChild(tr);
   }
   renderMobileCards();
 }
 
 function esc(s) { return (s??'').toString().replace(/</g,'&lt;'); }
+
+function chainLabel(c) {
+  const m = { hyperevm: 'HyperEVM', monad: 'Monad' };
+  return m[c] || c;
+}
+
+function updateChainFilterOptions(poolList) {
+  const sel = $('chainFilter');
+  const cur = sel.value || 'all';
+  const chains = [...new Set((poolList || []).map(p => p.chain).filter(Boolean))].sort();
+  const pin = ['monad', 'hyperevm'];
+  const ordered = ['all'];
+  for (const p of pin) if (chains.includes(p)) ordered.push(p);
+  for (const c of chains) if (!pin.includes(c)) ordered.push(c);
+  sel.innerHTML = '';
+  for (const c of ordered) {
+    const opt = document.createElement('option');
+    opt.value = c;
+    opt.textContent = c === 'all' ? 'All' : chainLabel(c);
+    sel.appendChild(opt);
+  }
+  if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+  else sel.value = 'all';
+}
 
 async function loadScanner() {
   const chain = $('chainFilter').value;
@@ -385,6 +419,7 @@ async function loadScanner() {
     pools = j.pools || [];
     scanMeta = j;
     window._scanTick = Date.now();
+    updateChainFilterOptions(pools);
     renderSourceBadges(j.source_status);
     $('scanStatus').textContent = `Cached ${pools.length} pools · updated ${j.last_updated_utc || '—'}`;
     renderPools();

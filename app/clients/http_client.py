@@ -47,20 +47,41 @@ async def safe_get_json(url: str) -> dict[str, Any] | list[Any] | None:
     return data
 
 
-async def safe_get_json_detail(url: str) -> tuple[Any | None, str | None]:
-    try:
-        client = await get_client()
-        r = await client.get(url)
-        r.raise_for_status()
-        return r.json(), None
-    except httpx.HTTPStatusError as exc:
-        msg = f"HTTP {exc.response.status_code} for {url}"
-        logger.warning(msg)
-        return None, msg
-    except Exception as exc:
-        msg = f"{type(exc).__name__}: {exc} ({url})"
-        logger.warning(msg)
-        return None, msg
+async def safe_get_json_detail(
+    url: str,
+    *,
+    retries: int = 1,
+    backoff_s: float = 1.5,
+) -> tuple[Any | None, str | None]:
+    last_msg: str | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            client = await get_client()
+            r = await client.get(url)
+            if r.status_code == 429 and attempt + 1 < retries:
+                wait = backoff_s * (2**attempt)
+                ra = r.headers.get("Retry-After")
+                if ra and str(ra).isdigit():
+                    wait = max(wait, float(ra))
+                await asyncio.sleep(wait)
+                continue
+            r.raise_for_status()
+            return r.json(), None
+        except httpx.HTTPStatusError as exc:
+            last_msg = f"HTTP {exc.response.status_code} for {url}"
+            if exc.response.status_code == 429 and attempt + 1 < retries:
+                await asyncio.sleep(backoff_s * (2**attempt))
+                continue
+            logger.warning(last_msg)
+            return None, last_msg
+        except Exception as exc:
+            last_msg = f"{type(exc).__name__}: {exc} ({url})"
+            if attempt + 1 < retries:
+                await asyncio.sleep(backoff_s * (2**attempt))
+                continue
+            logger.warning(last_msg)
+            return None, last_msg
+    return None, last_msg
 
 
 async def safe_post_json(url: str, body: dict[str, Any]) -> Any:

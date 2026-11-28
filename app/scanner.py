@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from app.clients import defillama, geckoterminal, perps, vfat
+from app.clients import defillama, dexscreener, geckoterminal, perps, vfat
 from app.config import (
     ALPHA_GEM_MIN,
     ALPHA_VOL_TVL_HIGH,
@@ -26,6 +26,7 @@ from app.config import (
     TVL_SWEET_HIGH,
     TVL_SWEET_LOW,
     TVL_TRAP_MIN,
+    VOL_MIN_CLMM_USD,
     effective_apr_for_pool,
     is_decentral_stable,
     is_freeze_stable,
@@ -33,7 +34,8 @@ from app.config import (
     is_ve33_dex,
 )
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
-from app.core.pool_intel import direct_pool_url, merge_pool_records, passes_phantom_filter
+from app.core.pool_intel import build_verified_links, merge_pool_records, passes_phantom_filter
+from app.core.validators import is_valid_pool_contract
 from app.core.risk_engine import freeze_risk_tags, unverified_token_risk
 
 
@@ -184,9 +186,23 @@ def optional_hedge_label(hedge: dict[str, Any]) -> str | None:
     return f"Optional Hedge: {venue}"
 
 
+def passes_clmm_truth_gate(p: dict[str, Any]) -> bool:
+    chain = str(p.get("chain") or "")
+    addr = p.get("pool_address")
+    if not is_valid_pool_contract(chain, addr):
+        return False
+    tvl = float(p.get("tvl_usd") or 0)
+    vol = float(p.get("vol_24h_usd") or 0)
+    if tvl < TVL_TRAP_MIN or vol < VOL_MIN_CLMM_USD:
+        return False
+    return True
+
+
 def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
     category = classify_category(p)
     p["category"] = category
+    if category == CATEGORY_CLMM and not passes_clmm_truth_gate(p):
+        return {}
     if not passes_phantom_filter(p, category):
         return {}
     ve33 = bool(p.get("is_ve33_dex")) or is_ve33_dex(
@@ -233,7 +249,7 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
         risk_tags.append("[VE(3,3)]")
     if p.get("vfat_supported"):
         risk_tags.append("[VFAT]")
-    durl = direct_pool_url(p)
+    p = build_verified_links(p)
     oh = optional_hedge_label(hedge)
     out = dict(p)
     out.update(
@@ -253,7 +269,7 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "net_apr": round(net, 2),
             "hedge": hedge,
             "optional_hedge": oh,
-            "direct_pool_url": durl,
+            "direct_pool_url": p.get("direct_pool_url"),
             "fee_reward_apr": round(fee_apr + reward_apr, 2),
             "total_apr": round(eff, 2),
         }
@@ -261,16 +277,59 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def scan_all_with_status() -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    await perps.refresh_perp_cache(force=True)
-    gt_task = geckoterminal.scan_geckoterminal()
-    ll_task = defillama.scan_defillama()
-    vf_task = vfat.scan_vfat()
-    gt_res, ll_res, vf_res = await asyncio.gather(gt_task, ll_task, vf_task)
-    gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
-    ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
-    vf, vf_err = vf_res if isinstance(vf_res, tuple) else (vf_res, None)
-    pools = merge_pools(gt, ll, vf)
+async def _empty_defillama() -> tuple[list[dict[str, Any]], None]:
+    return [], None
+
+
+async def scan_all_with_status(
+    *,
+    fast: bool = False,
+    verify_gate: bool = False,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    if not fast:
+        await perps.refresh_perp_cache(force=True)
+    gt_task = geckoterminal.scan_geckoterminal(
+        volume_only=True,
+        max_networks=(2 if verify_gate else 3) if fast else geckoterminal._MAX_GECKO_NETWORKS,
+        skip_network_discovery=fast or verify_gate,
+    )
+    ll_task = (
+        _empty_defillama()
+        if verify_gate
+        else defillama.scan_defillama(fast=fast, max_pools=150 if fast else None)
+    )
+    ds_boost: list[Any] = [
+        dexscreener.scan_chain_clmm(
+            "hyperevm",
+            ["HYPE"] if fast else ["HYPE", "USDC"],
+            max_pools=6 if fast else 12,
+        ),
+        dexscreener.scan_chain_clmm(
+            "monad",
+            ["MON"] if fast else ["MON", "USDC"],
+            max_pools=6 if fast else 12,
+        ),
+    ]
+    if fast:
+        gt_res, ll_res, ds_a, ds_b = await asyncio.gather(gt_task, ll_task, *ds_boost)
+        gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
+        ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
+        vf, vf_err = [], None
+        ds_extra = (ds_a or []) + (ds_b or [])
+    else:
+        vf_task = vfat.scan_vfat()
+        gt_res, ll_res, vf_res, ds_a, ds_b = await asyncio.gather(gt_task, ll_task, vf_task, *ds_boost)
+        gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
+        ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
+        vf, vf_err = vf_res if isinstance(vf_res, tuple) else (vf_res, None)
+        ds_extra = (ds_a or []) + (ds_b or [])
+    pools = merge_pools(gt, ll, vf, ds_extra)
+    for p in pools:
+        p.setdefault("category", classify_category(p))
+    if not fast:
+        pools = await dexscreener.enrich_defillama_clmm(pools, limit=30)
+    if fast:
+        pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:90]
     enriched: list[dict[str, Any]] = []
     for p in pools:
         cls = classify_pair(p)
