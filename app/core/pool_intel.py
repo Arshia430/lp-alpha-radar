@@ -211,8 +211,12 @@ def richness_score(record: dict[str, Any]) -> int:
     return score
 
 
+def _yield_rank(source: str | None) -> int:
+    return {"vfat": 3, "defillama": 2, "dexscreener": 1, "geckoterminal": 0}.get(source or "", 0)
+
+
 def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
-    """Merge two pool dicts, keeping the richest contract metadata."""
+    """Merge two pool dicts. Measured vfat/DefiLlama yields beat a Gecko estimate."""
     if richness_score(b) > richness_score(a):
         a, b = b, a
     out = dict(a)
@@ -225,11 +229,21 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
             out[k] = v
         elif k == "sources":
             out[k] = list(set((out.get(k) or []) + (v if isinstance(v, list) else [v])))
-        elif k in ("tvl_usd", "vol_24h_usd", "fee_apr", "reward_apr"):
+        elif k in ("tvl_usd", "vol_24h_usd"):
             out[k] = max(float(out[k] or 0), float(v or 0))
         elif k == "underlying_tokens" and isinstance(v, list):
             existing = out.get("underlying_tokens") or []
             out[k] = list({*existing, *v})
+    for field in ("fee_apr", "reward_apr", "apy_base", "apy_reward"):
+        ra, rb = _yield_rank(a.get("source")), _yield_rank(b.get("source"))
+        winner = b if rb > ra else a
+        if rb == ra:
+            out[field] = max(float(a.get(field) or 0), float(b.get(field) or 0))
+        elif winner.get(field) not in (None, ""):
+            out[field] = float(winner.get(field) or 0)
+    if _yield_rank(b.get("source")) > _yield_rank(a.get("source")):
+        out["fee_source"] = b.get("source")
+        out["fee_estimated"] = False
     src_a = a.get("source")
     src_b = b.get("source")
     sources = list({src_a, src_b} - {None})

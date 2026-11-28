@@ -179,7 +179,26 @@ def _pool_record(
     tx_count = buys + sells
     major = any(x in name.upper() for x in ("ETH", "BTC", "USDC", "USDT"))
     fee_dec, fee_pct, fee_estimated = _fee_from_name_or_meta(name, None, major)
-    fee_apr = (vol * fee_dec / tvl) * 365 * 100 if tvl > 0 else 0.0
+    raw_fee = attrs.get("pool_fee") or attrs.get("fee_tier") or attrs.get("fee")
+    if raw_fee not in (None, ""):
+        try:
+            fv = float(raw_fee)
+            if fv >= 100:
+                fee_dec = fv / 1_000_000.0
+            elif fv > 1:
+                fee_dec = fv / 10_000.0
+            elif fv > 0.05:
+                fee_dec = fv / 100.0
+            else:
+                fee_dec = fv
+            fee_pct = fee_dec * 100
+            fee_estimated = False
+        except (TypeError, ValueError):
+            pass
+    if fee_estimated:
+        fee_apr = 0.0
+    else:
+        fee_apr = (vol * fee_dec / tvl) * 365 * 100 if tvl > 0 else 0.0
     created = attrs.get("pool_created_at") or attrs.get("created_at")
     age = pool_age_days(str(created) if created else None)
     pc = attrs.get("price_change_percentage")

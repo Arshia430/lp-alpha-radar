@@ -151,6 +151,8 @@ async def scan_defillama(
                 "reward_apr": apy_reward,
                 "apy_base": apy_base,
                 "apy_reward": apy_reward,
+                "fee_source": "defillama",
+                "fee_estimated": False,
                 "total_apy": apy,
                 "outlier": bool(p.get("outlier")),
                 "explorer_url": explorer_url(chain_slug, pool_addr) if pool_addr else None,

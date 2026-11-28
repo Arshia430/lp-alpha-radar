@@ -70,7 +70,8 @@
           <button type="button" data-cat="Lending & Stables" class="cat-pill px-2 py-1 rounded border border-border">Lending & Stables</button>
         </div>
         <div class="flex flex-wrap gap-1 w-full" id="filterPills">
-          <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
+          <button type="button" data-preset="best" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">Best now</button>
+          <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-border">All</button>
           <button type="button" data-preset="watch" class="preset-pill px-2 py-1 rounded border border-border">★ Watchlist</button>
           <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Money Makers</button>
           <button type="button" data-preset="diverse" class="preset-pill px-2 py-1 rounded border border-border">Diverse (Top 3/Chain)</button>
@@ -79,7 +80,7 @@
           <button type="button" data-preset="nofreeze" class="preset-pill px-2 py-1 rounded border border-border">Zero Freeze Risk</button>
           <button type="button" id="btnResetFilters" class="px-2 py-1 rounded border border-slate-600 text-slate-400">Reset Filters</button>
         </div>
-        <label class="flex items-center gap-2"><input type="checkbox" id="fHideTraps" checked /> Hide Traps</label>
+        <label class="flex items-center gap-2"><input type="checkbox" id="fHideTraps" /> Hide Traps</label>
         <input id="searchBox" placeholder="Search pair / DEX" class="bg-panel border border-border rounded px-2 py-1 flex-1 min-w-[160px]" />
         <button id="btnRefresh" class="bg-cyan-900/40 border border-cyan-700 px-3 py-1 rounded hover:bg-cyan-800/50">Refresh scan</button>
       </div>
@@ -197,7 +198,7 @@ let selectedPool = null;
 let sortKey = 'alpha_score';
 let sortAsc = false;
 let scanMeta = {};
-let activePreset = 'all';
+let activePreset = 'best';
 let activeCategory = 'all';
 const LS_POS_KEY = 'lp-alpha-radar-positions-v2';
 const LS_WATCH = 'lp-alpha-radar-watch';
@@ -332,11 +333,26 @@ function fmt(n, d=1) {
   return Number(n).toFixed(d);
 }
 
+function feeLabel(p) {
+  const apr = Number(p.real_fee_apr ?? p.fee_apr ?? 0);
+  if (!apr && p.fee_estimated) return '—';
+  const prefix = p.fee_estimated ? '~' : '';
+  const src = p.fee_source === 'vfat' ? ' vfat' : (p.fee_source === 'defillama' ? ' llama' : '');
+  return prefix + apr.toFixed(1) + '%' + src;
+}
+
+function bestNow(list) {
+  const usable = (list || []).filter(p => (p.tvl_usd || 0) >= 50000);
+  const ranked = usable.filter(p => (p.total_real_apr || 0) > 0 || (p.reward_apr || 0) > 0);
+  ranked.sort((a, b) => (b.total_real_apr || 0) - (a.total_real_apr || 0) || (b.est_fee_usd_day || 0) - (a.est_fee_usd_day || 0));
+  if (ranked.length) return ranked.slice(0, 40);
+  return usable.slice(0, 25);
+}
+
 function filteredPools() {
   const q = ($('searchBox').value || '').toLowerCase();
-  return pools.filter(p => {
+  let rows = pools.filter(p => {
     if (activePreset === 'watch' && !watchSet().has(poolKey(p))) return false;
-    if (activePreset === 'gems' && !p.is_hidden_gem) return false;
     if (activePreset === 'hedge' && !(p.hedge && p.hedge.hedgeable)) return false;
     if (activePreset === 'nofreeze' && p.freeze_risk) return false;
     if (activeCategory !== 'all' && (p.category || 'CLMM / DEX') !== activeCategory) return false;
@@ -344,16 +360,20 @@ function filteredPools() {
     if ($('fHideTraps').checked && p.trap_risk) return false;
     if (q && !(`${p.name} ${p.dex} ${p.chain}`.toLowerCase().includes(q))) return false;
     return true;
-  }).sort((a,b) => {
+  });
+  if (activePreset === 'best' || activePreset === 'gems') {
+    const strict = rows.filter(p => p.is_hidden_gem);
+    rows = strict.length >= 5 ? strict : bestNow(rows.length ? rows : pools);
+  }
+  rows.sort((a,b) => {
     let va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
     if (sortKey === 'fee_reward_apr') { va = a.fee_reward_apr ?? (a.fee_apr||0)+(a.reward_apr||0); vb = b.fee_reward_apr ?? (b.fee_apr||0)+(b.reward_apr||0); }
     return sortAsc ? va - vb : vb - va;
-  }).filter((p, _i, arr) => {
-    if (activePreset !== 'diverse') return true;
-    const chain = p.chain || '';
-    const seen = arr.filter(x => x.chain === chain);
-    return seen.indexOf(p) < 3;
   });
+  if (activePreset === 'diverse') {
+    rows = rows.filter((p, _i, arr) => arr.filter(x => x.chain === p.chain).indexOf(p) < 3);
+  }
+  return rows;
 }
 
 function renderMobileCards() {
@@ -414,7 +434,7 @@ function renderPools() {
       <td class="p-2">${fmt(p.tvl_usd)}</td>
       <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
       <td class="p-2">${fmt(p.est_fee_usd_day, 0)}</td>
-      <td class="p-2">${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}%</td>
+      <td class="p-2">${feeLabel(p)}<br/><span class="text-slate-500">rew ${(p.reward_apr||0).toFixed(1)}%</span></td>
       <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
       <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
       <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
@@ -737,7 +757,7 @@ document.querySelectorAll('.preset-pill').forEach(btn => btn.onclick = () => {
 $('btnResetFilters').onclick = () => {
   activePreset = 'all';
   activeCategory = 'all';
-  $('fHideTraps').checked = true;
+  $('fHideTraps').checked = false;
   $('searchBox').value = '';
   $('chainFilter').value = 'all';
   document.querySelectorAll('.preset-pill, .cat-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
