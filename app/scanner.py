@@ -335,12 +335,11 @@ async def scan_all_with_status(
         vf, vf_err = [], None
         ds_extra = ds_extra or []
     else:
-        vf_task = vfat.scan_vfat()
-        gt_res, ll_res, vf_res, ds_extra = await asyncio.gather(gt_task, ll_task, vf_task, ds_task)
+        gt_res, ll_res, ds_extra = await asyncio.gather(gt_task, ll_task, ds_task)
         gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
         ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
-        vf, vf_err = vf_res if isinstance(vf_res, tuple) else (vf_res, None)
         ds_extra = ds_extra or []
+        vf, vf_err = await vfat.scan_vfat()
     pools = merge_pools(gt, ll, vf, ds_extra)
     for p in pools:
         p.setdefault("category", classify_category(p))

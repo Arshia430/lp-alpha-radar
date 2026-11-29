@@ -166,7 +166,8 @@ async def scan_defillama(
                 ),
             }
         )
-    cap = max_pools if max_pools is not None else (400 if fast else 2500)
+    cap = max_pools if max_pools is not None else (200 if fast else 800)
+    del data, raw
     if len(pools) > cap:
         pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:cap]
     _last_scan_count = len(pools)

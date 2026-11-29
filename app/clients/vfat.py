@@ -19,6 +19,7 @@ from app.core.validators import is_valid_pool_contract
 # Base, HyperEVM, Avalanche, Arbitrum. Payloads are multi-megabyte, so each chain is read for a bounded time.
 VFAT_CHAIN_IDS: tuple[int, ...] = (999, 43114, 8453, 42161)
 _READ_BUDGET_S = 40.0
+_MIN_TVL = 50_000.0
 
 _CHAIN_IDS = {
     "1": "eth",
@@ -33,9 +34,6 @@ _CHAIN_IDS = {
     "43114": "avax",
     "10143": "monad",
 }
-
-_SEM = asyncio.Semaphore(1)
-_MIN_TVL = 50_000.0
 
 _last_scan_error: str | None = None
 _last_scan_count: int = 0
@@ -52,45 +50,65 @@ def _num(value: Any) -> float:
         return 0.0
 
 
-def _salvage_json_array(raw: str) -> list[dict[str, Any]]:
-    """Parse a JSON array even when the download stopped mid-object."""
-    text = raw.lstrip()
-    if not text.startswith("["):
-        return []
-    if text.rstrip().endswith("]"):
-        try:
-            data = json.loads(text)
-            return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
-        except json.JSONDecodeError:
-            pass
-    depth = 0
-    in_str = False
-    esc = False
-    last = None
-    for i, ch in enumerate(text):
-        if in_str:
-            if esc:
-                esc = False
-            elif ch == "\\":
-                esc = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch in "{[":
-            depth += 1
-        elif ch in "}]":
-            depth -= 1
-            if depth == 1 and ch == "}":
-                last = i
-    if last is None:
-        return []
-    try:
-        data = json.loads(text[: last + 1] + "]")
-    except json.JSONDecodeError:
-        return []
-    return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+class _FarmPump:
+    """Pull one farm object at a time out of a JSON array stream."""
+
+    def __init__(self) -> None:
+        self.depth = 0
+        self.in_str = False
+        self.esc = False
+        self.capturing = False
+        self.seen_array = False
+        self.parts: list[str] = []
+
+    def feed(self, text: str) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for ch in text:
+            if self.in_str:
+                if self.capturing:
+                    self.parts.append(ch)
+                if self.esc:
+                    self.esc = False
+                elif ch == "\\":
+                    self.esc = True
+                elif ch == '"':
+                    self.in_str = False
+                continue
+            if ch == '"':
+                self.in_str = True
+                if self.capturing:
+                    self.parts.append(ch)
+                continue
+            if not self.seen_array:
+                if ch == "[":
+                    self.seen_array = True
+                continue
+            if ch == "{":
+                if self.depth == 0:
+                    self.capturing = True
+                    self.parts = ["{"]
+                elif self.capturing:
+                    self.parts.append(ch)
+                self.depth += 1
+                continue
+            if ch == "}":
+                if self.capturing:
+                    self.parts.append(ch)
+                self.depth = max(0, self.depth - 1)
+                if self.depth == 0 and self.capturing:
+                    raw = "".join(self.parts)
+                    self.parts = []
+                    self.capturing = False
+                    try:
+                        obj = json.loads(raw)
+                    except json.JSONDecodeError:
+                        obj = None
+                    if isinstance(obj, dict):
+                        found.append(obj)
+                continue
+            if self.capturing:
+                self.parts.append(ch)
+        return found
 
 
 def _chain_slug(chain_id: Any) -> str:
@@ -154,7 +172,7 @@ def _farm_record(farm: dict[str, Any]) -> dict[str, Any] | None:
     total = _num(snap.get("apr") if snap else farm.get("apr"))
     if reward_apr <= 0 and total > lp_apr:
         reward_apr = total - lp_apr
-    if lp_apr + reward_apr <= 0:
+    if lp_apr + reward_apr <= 0 or lp_apr + reward_apr > 500:
         return None
     tvl = _num(
         (snap.get("poolLiquidity") if snap else None)
@@ -212,44 +230,58 @@ def _farm_record(farm: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+_PER_CHAIN_CAP = 40
+
+
+def _keep_best(rows: list[dict[str, Any]], extra: dict[str, Any]) -> None:
+    rows.append(extra)
+    if len(rows) > _PER_CHAIN_CAP * 2:
+        rows.sort(key=lambda p: -float(p.get("effective_apr") or 0))
+        del rows[_PER_CHAIN_CAP:]
+
+
 async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None]:
+    """Stream farms and keep only small records. The raw JSON is never held whole."""
     url = f"https://api.vfat.io/v4/farms?chainId={chain_id}"
-    chunks: list[bytes] = []
-    async with _SEM:
-        try:
-            client = await get_client()
-            async with client.stream("GET", url, timeout=httpx.Timeout(55.0, connect=10.0)) as resp:
-                if resp.status_code >= 400:
-                    return [], f"HTTP {resp.status_code} for {url}"
-                loop = asyncio.get_running_loop()
-                deadline = loop.time() + _READ_BUDGET_S
-                async for chunk in resp.aiter_bytes():
-                    if chunk:
-                        chunks.append(chunk)
-                    if loop.time() >= deadline:
-                        break
-        except Exception as exc:
-            if not chunks:
-                return [], f"{type(exc).__name__}: {exc} ({url})"
-    farms = _salvage_json_array(b"".join(chunks).decode("utf-8", "replace"))
-    if farms:
-        return farms, None
-    return [], f"no farms parsed for chain {chain_id}"
+    kept: list[dict[str, Any]] = []
+    pump = _FarmPump()
+    try:
+        client = await get_client()
+        async with client.stream("GET", url, timeout=httpx.Timeout(50.0, connect=10.0)) as resp:
+            if resp.status_code >= 400:
+                return [], f"HTTP {resp.status_code} for {url}"
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + _READ_BUDGET_S
+            async for chunk in resp.aiter_bytes():
+                if not chunk:
+                    continue
+                for farm in pump.feed(chunk.decode("utf-8", "replace")):
+                    rec = _farm_record(farm)
+                    if rec:
+                        _keep_best(kept, rec)
+                if loop.time() >= deadline:
+                    break
+    except Exception as exc:
+        if not kept:
+            return [], f"{type(exc).__name__}: {exc} ({url})"
+    if not kept:
+        return [], f"no farms parsed for chain {chain_id}"
+    kept.sort(key=lambda p: -float(p.get("effective_apr") or 0))
+    return kept[:_PER_CHAIN_CAP], None
 
 
 async def scan_vfat() -> tuple[list[dict[str, Any]], str | None]:
     global _last_scan_error, _last_scan_count
-    batches = await asyncio.gather(*[_fetch_chain(cid) for cid in VFAT_CHAIN_IDS])
-    farms: list[dict[str, Any]] = []
+    pools: list[dict[str, Any]] = []
     errors: list[str] = []
-    for batch, err in batches:
+    for chain_id in VFAT_CHAIN_IDS:
+        batch, err = await _fetch_chain(chain_id)
         if err:
             errors.append(err)
-        farms.extend(batch)
-    pools = [rec for farm in farms if (rec := _farm_record(farm))]
+        pools.extend(batch)
     pools.sort(key=lambda p: -(float(p.get("effective_apr") or 0)))
-    if len(pools) > 500:
-        pools = pools[:500]
+    if len(pools) > 160:
+        pools = pools[:160]
     _last_scan_count = len(pools)
     if pools:
         _last_scan_error = None

@@ -402,6 +402,16 @@ def test_vfat_v4_record_keeps_lp_and_reward_apr() -> None:
     assert rec["vfat_url"].startswith("https://www.prjx.com")
 
 
+def test_vfat_stream_parses_one_farm_at_a_time() -> None:
+    from app.clients.vfat import _FarmPump
+
+    pump = _FarmPump()
+    first = pump.feed('[{"chainId":999,"address":"0xabc"}, {"chainId":')
+    assert first == [{"chainId": 999, "address": "0xabc"}]
+    second = pump.feed('43114}]')
+    assert second == [{"chainId": 43114}]
+
+
 def test_hidden_gem_and_score_cap() -> None:
     pool = {
         "dex": "uniswap-v3",
