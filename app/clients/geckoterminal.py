@@ -22,10 +22,12 @@ _GECKO_RETRIES = 2
 _MAX_GECKO_NETWORKS = 8
 INCLUDE = "include=base_token,quote_token,dex"
 
+PINNED_NETWORKS: tuple[str, ...] = ("base", "hyperevm", "monad")
+
 GECKO_NETWORK_PRIORITY: tuple[str, ...] = (
-    "monad",
-    "hyperevm",
     "base",
+    "hyperevm",
+    "monad",
     "arbitrum",
     "avax",
     "eth",
@@ -278,20 +280,18 @@ async def fetch_live_network_ids() -> list[str]:
 
 
 async def pick_scan_networks(max_n: int = _MAX_GECKO_NETWORKS) -> list[str]:
+    """Always try Base, HyperEVM, and Monad, then fill with live major networks."""
     live = set(await fetch_live_network_ids())
-    picked: list[str] = []
+    picked: list[str] = [n for n in PINNED_NETWORKS]
     for net in GECKO_NETWORK_PRIORITY:
-        if net in live and net not in picked:
-            picked.append(net)
+        if net in picked:
+            continue
+        if live and net not in live:
+            continue
+        picked.append(net)
         if len(picked) >= max_n:
-            return picked
-    majors_fallback = ("base", "arbitrum", "eth", "avax", "solana", "bsc", "optimism")
-    for net in majors_fallback:
-        if net in live and net not in picked:
-            picked.append(net)
-        if len(picked) >= max_n:
-            return picked
-    return picked
+            break
+    return picked[:max_n]
 
 
 async def scan_geckoterminal(

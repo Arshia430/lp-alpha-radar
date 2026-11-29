@@ -312,29 +312,36 @@ async def scan_all_with_status(
     )
     ds_boost: list[Any] = [
         dexscreener.scan_chain_clmm(
+            "base",
+            ["AERO", "WETH", "USDC", "cbBTC"],
+            max_pools=8 if fast else 18,
+        ),
+        dexscreener.scan_chain_clmm(
             "hyperevm",
-            ["HYPE"] if fast else ["HYPE", "USDC"],
-            max_pools=6 if fast else 12,
+            ["WHYPE", "USDC", "HYPE", "UBTC"],
+            max_pools=8 if fast else 18,
         ),
         dexscreener.scan_chain_clmm(
             "monad",
-            ["MON"] if fast else ["MON", "USDC"],
-            max_pools=6 if fast else 12,
+            ["MON", "WMON", "USDC"],
+            max_pools=8 if fast else 18,
         ),
     ]
     if fast:
-        gt_res, ll_res, ds_a, ds_b = await asyncio.gather(gt_task, ll_task, *ds_boost)
+        gt_res, ll_res, ds_base, ds_hyper, ds_monad = await asyncio.gather(gt_task, ll_task, *ds_boost)
         gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
         ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
         vf, vf_err = [], None
-        ds_extra = (ds_a or []) + (ds_b or [])
+        ds_extra = (ds_base or []) + (ds_hyper or []) + (ds_monad or [])
     else:
         vf_task = vfat.scan_vfat()
-        gt_res, ll_res, vf_res, ds_a, ds_b = await asyncio.gather(gt_task, ll_task, vf_task, *ds_boost)
+        gt_res, ll_res, vf_res, ds_base, ds_hyper, ds_monad = await asyncio.gather(
+            gt_task, ll_task, vf_task, *ds_boost
+        )
         gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
         ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
         vf, vf_err = vf_res if isinstance(vf_res, tuple) else (vf_res, None)
-        ds_extra = (ds_a or []) + (ds_b or [])
+        ds_extra = (ds_base or []) + (ds_hyper or []) + (ds_monad or [])
     pools = merge_pools(gt, ll, vf, ds_extra)
     for p in pools:
         p.setdefault("category", classify_category(p))

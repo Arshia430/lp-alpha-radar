@@ -336,18 +336,38 @@ function fmt(n, d=1) {
 
 function feeLabel(p) {
   const apr = Number(p.real_fee_apr ?? p.fee_apr ?? 0);
+  if (!apr && p.voter_fee_apr) return '~' + Number(p.voter_fee_apr).toFixed(1) + '% voters';
   if (!apr && p.fee_estimated) return '—';
   const prefix = p.fee_estimated ? '~' : '';
   const src = p.fee_source === 'vfat' ? ' vfat' : (p.fee_source === 'defillama' ? ' llama' : '');
   return prefix + apr.toFixed(1) + '%' + src;
 }
 
+const FOCUS_CHAINS = ['base', 'hyperevm', 'monad'];
+
 function bestNow(list) {
-  const usable = (list || []).filter(p => (p.tvl_usd || 0) >= 50000);
-  const ranked = usable.filter(p => (p.total_real_apr || 0) > 0 || (p.reward_apr || 0) > 0);
-  ranked.sort((a, b) => (b.total_real_apr || 0) - (a.total_real_apr || 0) || (b.est_fee_usd_day || 0) - (a.est_fee_usd_day || 0));
-  if (ranked.length) return ranked.slice(0, 40);
-  return usable.slice(0, 25);
+  const usable = (list || []).filter(p => (p.tvl_usd || 0) >= 50000 && ((p.vol_24h_usd || 0) >= 10000 || (p.total_real_apr || 0) > 0 || (p.reward_apr || 0) > 0 || (p.voter_fee_apr || 0) > 0));
+  const quality = (p) => {
+    const apr = Math.min(Number(p.total_real_apr || p.voter_fee_apr || p.real_fee_apr || 0), 120);
+    return (Number(p.est_fee_usd_day) || 0) * 10 + (Number(p.vol_24h_usd) || 0) / 1000 + apr;
+  };
+  const picked = [];
+  const seen = new Set();
+  for (const chain of FOCUS_CHAINS) {
+    const chunk = usable.filter(p => String(p.chain || '').toLowerCase() === chain).sort((a, b) => quality(b) - quality(a)).slice(0, 8);
+    for (const p of chunk) {
+      const k = poolKey(p);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      picked.push(p);
+    }
+  }
+  const rest = usable.filter(p => !seen.has(poolKey(p))).sort((a, b) => quality(b) - quality(a));
+  for (const p of rest) {
+    if (picked.length >= 36) break;
+    picked.push(p);
+  }
+  return picked.length ? picked : (list || []).slice(0, 24);
 }
 
 function filteredPools() {
@@ -363,8 +383,7 @@ function filteredPools() {
     return true;
   });
   if (activePreset === 'best' || activePreset === 'gems') {
-    const strict = rows.filter(p => p.is_hidden_gem);
-    rows = strict.length >= 5 ? strict : bestNow(rows.length ? rows : pools);
+    return bestNow(rows.length ? rows : pools);
   }
   rows.sort((a,b) => {
     let va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
