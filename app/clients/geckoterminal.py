@@ -9,6 +9,7 @@ from typing import Any
 from app.clients.http_client import safe_get_json_detail
 from app.core.categories import CATEGORY_CLMM
 from app.config import (
+    GECKO_PRIORITY_DEXES,
     is_ve33_dex,
     is_vfat_supported_dex,
     parse_fee_tier_detailed,
@@ -343,8 +344,13 @@ async def scan_geckoterminal(
 
     for idx, n in enumerate(nets):
         _ingest_batch(n, results[idx])
+    for network, dex_slug in GECKO_PRIORITY_DEXES:
+        batch = await _fetch_dex_payload(network, dex_slug)
+        if isinstance(batch, dict) and batch.get("error") and "404" in str(batch.get("error")):
+            continue
+        _ingest_batch(network, batch)
 
     pools = list(pools_by_key.values())
     _last_scan_count = len(pools)
-    _last_scan_error = "; ".join(errors) if errors else None
+    _last_scan_error = None if pools else ("; ".join(errors) if errors else "no gecko pools")
     return pools, _last_scan_error

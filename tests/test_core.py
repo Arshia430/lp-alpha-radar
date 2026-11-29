@@ -349,10 +349,57 @@ def test_fee_parse_and_ve33_zero_fake_lp_fee() -> None:
     assert unk == 0.0001 and est2 is True
     nest = apply_true_yield({"dex": "nest", "source": "geckoterminal", "fee_apr": 80.0, "name": "A/B"})
     assert nest["real_fee_apr"] == 0.0 and nest["unverified_gauge"] is True
+    vfat_nest = apply_true_yield(
+        {
+            "dex": "Nest",
+            "source": "vfat",
+            "fee_source": "vfat",
+            "fee_apr": 22.0,
+            "apy_base": 22.0,
+            "apy_reward": 40.0,
+            "name": "WHYPE/USDC",
+        }
+    )
+    assert vfat_nest["real_fee_apr"] == 22.0 and vfat_nest["total_real_apr"] == 62.0
+    assert vfat_nest["unverified_gauge"] is False
     aero = apply_true_yield(
         {"dex": "aerodrome-slipstream", "apy_base": 0.0, "apy_reward": 40.0, "fee_apr": 90, "name": "WETH/USDC"}
     )
     assert aero["real_fee_apr"] == 0.0 and aero["reward_apr"] == 40.0 and aero["total_real_apr"] == 40.0
+
+
+def test_vfat_v4_record_keeps_lp_and_reward_apr() -> None:
+    from app.clients.vfat import _farm_record
+
+    rec = _farm_record(
+        {
+            "chainId": 999,
+            "address": "0x1111111111111111111111111111111111111111",
+            "isKilled": False,
+            "protocol": {"name": "Project X", "url": "https://www.prjx.com"},
+            "pool": {
+                "address": "0x2222222222222222222222222222222222222222",
+                "symbol": "WETH/USDC",
+                "fee": 3000,
+                "underlying": [{"symbol": "WETH"}, {"symbol": "USDC"}],
+            },
+            "snapshot": {
+                "lpApr": 18.5,
+                "stakingApr": 42.0,
+                "offChainRewardsApr": 3.0,
+                "apr": 63.5,
+                "poolLiquidity": 250000,
+            },
+        }
+    )
+    assert rec is not None
+    assert rec["chain"] == "hyperevm"
+    assert rec["dex"] == "Project X"
+    assert rec["name"] == "WETH/USDC"
+    assert rec["fee_apr"] == 18.5
+    assert rec["reward_apr"] == 45.0
+    assert rec["tvl_usd"] == 250000
+    assert rec["vfat_url"].startswith("https://www.prjx.com")
 
 
 def test_hidden_gem_and_score_cap() -> None:

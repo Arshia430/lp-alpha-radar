@@ -52,12 +52,13 @@ async def safe_get_json_detail(
     *,
     retries: int = 1,
     backoff_s: float = 1.5,
+    timeout_s: float = 25.0,
 ) -> tuple[Any | None, str | None]:
     last_msg: str | None = None
     for attempt in range(max(1, retries)):
         try:
             client = await get_client()
-            r = await client.get(url)
+            r = await client.get(url, timeout=httpx.Timeout(timeout_s, connect=10.0))
             if r.status_code == 429 and attempt + 1 < retries:
                 wait = backoff_s * (2**attempt)
                 ra = r.headers.get("Retry-After")

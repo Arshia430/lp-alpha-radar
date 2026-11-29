@@ -76,7 +76,7 @@
           <button type="button" data-preset="watch" class="preset-pill px-2 py-1 rounded border border-border">★ Watchlist</button>
           <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Money Makers</button>
           <button type="button" data-preset="diverse" class="preset-pill px-2 py-1 rounded border border-border">Diverse (Top 3/Chain)</button>
-          <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat / Aerodrome</button>
+          <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat</button>
           <button type="button" data-preset="hedge" class="preset-pill px-2 py-1 rounded border border-border">Lighter/HL Hedgeable</button>
           <button type="button" data-preset="nofreeze" class="preset-pill px-2 py-1 rounded border border-border">Zero Freeze Risk</button>
           <button type="button" id="btnResetFilters" class="px-2 py-1 rounded border border-slate-600 text-slate-400">Reset Filters</button>
@@ -276,7 +276,7 @@ function renderSourceBadges(status) {
   const labels = { geckoterminal:'Gecko', defillama:'Llama', vfat:'vfat', lighter:'Lighter', hyperliquid:'HL' };
   el.innerHTML = Object.entries(labels).map(([k,lb]) => {
     const row = status[k] || {};
-    const ok = !row.error;
+    const ok = (row.count || 0) > 0 || !row.error;
     const cls = ok ? 'border-emerald-800 text-emerald-400' : 'border-red-800 text-red-400';
     return `<span class="px-1.5 py-0.5 border rounded ${cls}">${lb} ${row.count??0}</span>`;
   }).join('');
@@ -356,7 +356,7 @@ function bestNow(list) {
   const strong = (list || []).filter(p => {
     if (p.trap_risk) return false;
     const apr = Number(p.total_real_apr || 0);
-    return (p.tvl_usd || 0) >= 100000 && apr >= 8 && apr <= 250;
+    return (p.tvl_usd || 0) >= 100000 && apr >= 8 && apr <= 480;
   }).sort((a, b) => quality(b) - quality(a));
   if (strong.length) return strong.slice(0, 40);
   const fallback = (list || []).filter(p => (p.tvl_usd || 0) >= 50000 && Number(p.total_real_apr || 0) > 0 && !p.trap_risk);

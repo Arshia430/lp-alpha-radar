@@ -138,15 +138,20 @@ def apply_true_yield(p: dict[str, Any]) -> dict[str, Any]:
         str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
     )
     sources = p.get("sources") or []
-    llama = (
-        p.get("source") == "defillama"
+    measured = (
+        p.get("fee_source") in ("vfat", "defillama")
+        or p.get("source") in ("vfat", "defillama")
+        or "vfat" in sources
         or "defillama" in sources
-        or bool(p.get("defillama_pool_id"))
-        or ("apy_base" in p and "apy_reward" in p and p.get("source") != "geckoterminal")
+    )
+    llama = measured or (
+        "apy_base" in p and "apy_reward" in p and p.get("source") != "geckoterminal"
     )
     volume_fee = float(p.get("fee_apr") or 0)
-    if ve33 and llama:
+    if measured or (ve33 and llama):
         real = float(p.get("apy_base") or 0)
+        if real <= 0 and not ve33:
+            real = float(p.get("fee_apr") or 0)
         reward = float(p.get("apy_reward") or p.get("reward_apr") or 0)
         p["voter_fee_apr"] = None
         p["unverified_gauge"] = False
