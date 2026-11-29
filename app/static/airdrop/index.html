@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Airdrop radar</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: 'class', theme: { extend: { colors: { panel: '#0f1419', border: '#1e293b', accent: '#22d3ee' } } } };
+  </script>
+  <style>
+    body { background: #070b10; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+  </style>
+</head>
+<body class="min-h-screen p-4 max-w-6xl mx-auto">
+  <header class="flex items-center justify-between mb-4">
+    <div>
+      <a href="/" class="text-slate-500 text-[10px]">← DeFi terminal</a>
+      <h1 class="text-accent text-lg font-bold">Airdrop radar</h1>
+      <p id="airdropStatus" class="text-slate-500 text-[10px]">Loading seed…</p>
+    </div>
+  </header>
+  <div id="airdropRoot"></div>
+  <script src="/static/airdrop/airdrop.js"></script>
+</body>
+</html>

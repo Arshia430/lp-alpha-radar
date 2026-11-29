@@ -59,10 +59,21 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="lp-alpha-radar", version="1.1.0", lifespan=lifespan)
 
+try:
+    from app.airdrop.routes import router as airdrop_router
+    app.include_router(airdrop_router)
+except Exception:
+    logging.getLogger("lp_alpha.airdrop").exception("airdrop module disabled")
+
 
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/airdrop")
+async def airdrop_page() -> FileResponse:
+    return FileResponse(STATIC_DIR / "airdrop" / "index.html")
 
 
 @app.get("/manifest.json")
