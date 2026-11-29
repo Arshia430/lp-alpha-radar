@@ -343,31 +343,25 @@ function feeLabel(p) {
   return prefix + apr.toFixed(1) + '%' + src;
 }
 
-const FOCUS_CHAINS = ['base', 'hyperevm', 'monad'];
-
 function bestNow(list) {
-  const usable = (list || []).filter(p => (p.tvl_usd || 0) >= 50000 && ((p.vol_24h_usd || 0) >= 10000 || (p.total_real_apr || 0) > 0 || (p.reward_apr || 0) > 0 || (p.voter_fee_apr || 0) > 0));
   const quality = (p) => {
-    const apr = Math.min(Number(p.total_real_apr || p.voter_fee_apr || p.real_fee_apr || 0), 120);
-    return (Number(p.est_fee_usd_day) || 0) * 10 + (Number(p.vol_24h_usd) || 0) / 1000 + apr;
+    const apr = Math.min(Number(p.total_real_apr || 0), 80);
+    const tvl = Number(p.tvl_usd || 0);
+    const vol = Number(p.vol_24h_usd || 0);
+    const ratio = tvl > 0 ? vol / tvl : 0;
+    const sustain = (ratio >= 0.05 && ratio <= 6) ? 1.35 : (vol > 0 ? 1 : 0.8);
+    const dollars = Math.min(Number(p.est_fee_usd_day || 0), 8000);
+    return apr * sustain + Math.log10(Math.max(tvl, 10)) * 2 + dollars / 80;
   };
-  const picked = [];
-  const seen = new Set();
-  for (const chain of FOCUS_CHAINS) {
-    const chunk = usable.filter(p => String(p.chain || '').toLowerCase() === chain).sort((a, b) => quality(b) - quality(a)).slice(0, 8);
-    for (const p of chunk) {
-      const k = poolKey(p);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      picked.push(p);
-    }
-  }
-  const rest = usable.filter(p => !seen.has(poolKey(p))).sort((a, b) => quality(b) - quality(a));
-  for (const p of rest) {
-    if (picked.length >= 36) break;
-    picked.push(p);
-  }
-  return picked.length ? picked : (list || []).slice(0, 24);
+  const strong = (list || []).filter(p => {
+    if (p.trap_risk) return false;
+    const apr = Number(p.total_real_apr || 0);
+    return (p.tvl_usd || 0) >= 100000 && apr >= 8 && apr <= 250;
+  }).sort((a, b) => quality(b) - quality(a));
+  if (strong.length) return strong.slice(0, 40);
+  const fallback = (list || []).filter(p => (p.tvl_usd || 0) >= 50000 && Number(p.total_real_apr || 0) > 0 && !p.trap_risk);
+  fallback.sort((a, b) => quality(b) - quality(a));
+  return fallback.slice(0, 40);
 }
 
 function filteredPools() {

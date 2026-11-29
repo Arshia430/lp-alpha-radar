@@ -292,7 +292,7 @@ def test_aerodrome_slipstream_reward_not_farm_trap() -> None:
     hedge = {"hedgeable": True, "funding_apr": 5.0, "mark_px": 3000, "venue": "Hyperliquid", "ticker": "ETH"}
     enriched = enrich_pool(pool, hedge)
     assert enriched["effective_apr"] == 85.0
-    assert enriched["net_apr"] > 0
+    assert enriched["net_apr"] == 85.0
 
 
 def test_scanner_refresh_and_put_position() -> None:

@@ -16,7 +16,6 @@ from app.config import (
     APR_SCORE_LEND_LOW,
     EMERGING_CHAIN_BONUS,
     FEE_APR_GEM_MIN,
-    GAMMA_DRAG,
     TRAP_APR_MAX,
     TRAP_FEE_APR_MIN,
     TRAP_REWARD_APR_HIGH,
@@ -174,12 +173,11 @@ def alpha_score(p: dict[str, Any], hedge: dict[str, Any], meta: dict[str, Any]) 
 
 
 def net_apr(p: dict[str, Any], hedge: dict[str, Any], pair_type: str) -> float:
-    effective = _effective_apr(p)
-    funding = float(hedge.get("funding_apr") or 0) if hedge.get("hedgeable") else 0.0
-    ratio = 1.0 if pair_type != "stable_stable" else 0.0
-    drag = GAMMA_DRAG.get(pair_type, 0.09)
-    net = effective + (funding * ratio) - (drag * 100)
-    return net if hedge.get("hedgeable") else effective
+    """LP yield only: measured fee APR plus reward APR. Hedge funding is not mixed in."""
+    del hedge, pair_type
+    if p.get("total_real_apr") is not None:
+        return float(p["total_real_apr"])
+    return _effective_apr(p)
 
 
 def optional_hedge_label(hedge: dict[str, Any]) -> str | None:
@@ -193,15 +191,24 @@ def optional_hedge_label(hedge: dict[str, Any]) -> str | None:
     return f"Optional Hedge: {venue}"
 
 
+def _measured_yield(p: dict[str, Any]) -> bool:
+    src = str(p.get("fee_source") or p.get("source") or "")
+    return src in ("defillama", "vfat")
+
+
 def passes_clmm_truth_gate(p: dict[str, Any]) -> bool:
     chain = str(p.get("chain") or "")
     addr = p.get("pool_address")
-    if not is_valid_pool_contract(chain, addr):
-        return False
     tvl = float(p.get("tvl_usd") or 0)
     vol = float(p.get("vol_24h_usd") or 0)
-    if tvl < TVL_TRAP_MIN or vol < VOL_MIN_CLMM_USD:
+    if tvl < TVL_TRAP_MIN:
         return False
+    if is_valid_pool_contract(chain, addr):
+        return vol >= VOL_MIN_CLMM_USD or _measured_yield(p)
+    if not _measured_yield(p):
+        return False
+    p["pool_address"] = None
+    p["explorer_url"] = None
     return True
 
 
@@ -310,43 +317,30 @@ async def scan_all_with_status(
         if verify_gate
         else defillama.scan_defillama(fast=fast, max_pools=150 if fast else None)
     )
-    ds_boost: list[Any] = [
-        dexscreener.scan_chain_clmm(
-            "base",
-            ["AERO", "WETH", "USDC", "cbBTC"],
-            max_pools=8 if fast else 18,
-        ),
-        dexscreener.scan_chain_clmm(
-            "hyperevm",
-            ["WHYPE", "USDC", "HYPE", "UBTC"],
-            max_pools=8 if fast else 18,
-        ),
-        dexscreener.scan_chain_clmm(
-            "monad",
-            ["MON", "WMON", "USDC"],
-            max_pools=8 if fast else 18,
-        ),
-    ]
+    ds_queries = (
+        ["WETH USDC", "WBTC USDC", "SOL USDC"]
+        if fast
+        else ["WETH USDC", "WBTC ETH", "SOL USDC", "HYPE USDC", "AERO USDC", "AVAX USDC", "SUI USDC", "MON USDC"]
+    )
+    ds_task = dexscreener.scan_global_clmm(ds_queries, max_pools=24 if fast else 80)
     if fast:
-        gt_res, ll_res, ds_base, ds_hyper, ds_monad = await asyncio.gather(gt_task, ll_task, *ds_boost)
+        gt_res, ll_res, ds_extra = await asyncio.gather(gt_task, ll_task, ds_task)
         gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
         ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
         vf, vf_err = [], None
-        ds_extra = (ds_base or []) + (ds_hyper or []) + (ds_monad or [])
+        ds_extra = ds_extra or []
     else:
         vf_task = vfat.scan_vfat()
-        gt_res, ll_res, vf_res, ds_base, ds_hyper, ds_monad = await asyncio.gather(
-            gt_task, ll_task, vf_task, *ds_boost
-        )
+        gt_res, ll_res, vf_res, ds_extra = await asyncio.gather(gt_task, ll_task, vf_task, ds_task)
         gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
         ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
         vf, vf_err = vf_res if isinstance(vf_res, tuple) else (vf_res, None)
-        ds_extra = (ds_base or []) + (ds_hyper or []) + (ds_monad or [])
+        ds_extra = ds_extra or []
     pools = merge_pools(gt, ll, vf, ds_extra)
     for p in pools:
         p.setdefault("category", classify_category(p))
     if not fast:
-        pools = await dexscreener.enrich_defillama_clmm(pools, limit=30)
+        pools = await dexscreener.enrich_defillama_clmm(pools, limit=50)
     if fast:
         pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:90]
     enriched: list[dict[str, Any]] = []

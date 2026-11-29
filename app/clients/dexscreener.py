@@ -8,7 +8,7 @@ from typing import Any
 from app.clients.http_client import safe_get_json_detail
 from app.core.pool_intel import DEXSCREENER_CHAIN
 from app.core.categories import CATEGORY_CLMM, classify_category
-from app.config import TVL_TRAP_MIN, VOL_MIN_CLMM_USD
+from app.config import TVL_TRAP_MIN, VOL_MIN_CLMM_USD, parse_fee_tier_detailed
 from app.core.validators import is_valid_pool_contract, sanitize_pool_address
 
 _SEM = asyncio.Semaphore(4)
@@ -83,6 +83,33 @@ def _apply_pair(pool: dict[str, Any], pair: dict[str, Any], addr: str) -> dict[s
     return out
 
 
+def _chain_slug(chain_id: str) -> str:
+    cid = str(chain_id or "").lower()
+    aliases = {
+        "ethereum": "eth",
+        "avalanche": "avax",
+        "hyperliquid": "hyperevm",
+        "binance": "bsc",
+        "bnb": "bsc",
+    }
+    if cid in aliases:
+        return aliases[cid]
+    for slug, ds in DEXSCREENER_CHAIN.items():
+        if ds == cid or slug == cid:
+            return "eth" if slug == "ethereum" else slug
+    return cid
+
+
+def _fee_apr_from_pair(pair: dict[str, Any], name: str, tvl: float, vol: float) -> tuple[float, float, bool]:
+    labels = pair.get("labels") or []
+    blob = " ".join(str(x) for x in labels) + " " + name
+    fee_dec, estimated = parse_fee_tier_detailed(blob)
+    if estimated or tvl <= 0 or vol <= 0:
+        return 0.0, fee_dec, True
+    fee_apr = (vol * fee_dec / tvl) * 365 * 100
+    return fee_apr, fee_dec, False
+
+
 def _record_from_pair(pair: dict[str, Any], chain: str) -> dict[str, Any]:
     addr = str(pair.get("pairAddress") or "")
     if not is_valid_pool_contract(chain, addr):
@@ -95,6 +122,7 @@ def _record_from_pair(pair: dict[str, Any], chain: str) -> dict[str, Any]:
     vol = float((pair.get("volume") or {}).get("h24") or 0)
     sym = f"{base.get('symbol', '?')}/{quote.get('symbol', '?')}"
     name = str(pair.get("pairName") or sym)
+    fee_apr, fee_dec, fee_estimated = _fee_apr_from_pair(pair, name, liq, vol)
     return {
         "source": "dexscreener",
         "pool_id": f"ds:{chain}:{addr.lower() if addr.startswith('0x') else addr}",
@@ -114,8 +142,13 @@ def _record_from_pair(pair: dict[str, Any], chain: str) -> dict[str, Any]:
         "pool_address": addr,
         "tvl_usd": liq,
         "vol_24h_usd": vol,
-        "fee_apr": 0.0,
+        "fee_tier": fee_dec,
+        "fee_tier_pct": fee_dec * 100,
+        "fee_estimated": fee_estimated,
+        "fee_apr": round(fee_apr, 4),
+        "apy_base": round(fee_apr, 4),
         "reward_apr": 0.0,
+        "fee_source": "dexscreener" if fee_apr > 0 else None,
         "dexscreener_url": f"https://dexscreener.com/{ds_chain}/{addr}",
         "dexscreener_verified": True,
         "geckoterminal_url": None,
@@ -176,6 +209,49 @@ async def scan_chain_clmm(
                 return out
         await asyncio.sleep(0.35)
     return out
+
+
+async def scan_global_clmm(queries: list[str], *, max_pools: int = 80) -> list[dict[str, Any]]:
+    """Top CLMM pairs on every chain DexScreener returns, with fee APR when the tier is labeled."""
+    floor_tvl = float(TVL_TRAP_MIN)
+    floor_vol = float(VOL_MIN_CLMM_USD)
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for q in queries:
+        url = f"https://api.dexscreener.com/latest/dex/search?q={q.replace(' ', '%20')}"
+        async with _SEM:
+            data, err = await safe_get_json_detail(url, retries=3, backoff_s=1.5)
+        if err or not isinstance(data, dict):
+            continue
+        pairs = data.get("pairs") or []
+        if not isinstance(pairs, list):
+            continue
+        for pair in pairs:
+            if not isinstance(pair, dict):
+                continue
+            slug = _chain_slug(str(pair.get("chainId") or ""))
+            addr = str(pair.get("pairAddress") or "")
+            key = f"{slug}:{(addr.lower() if addr.startswith('0x') else addr)}"
+            if not slug or not addr or key in seen:
+                continue
+            liq = float((pair.get("liquidity") or {}).get("usd") or 0)
+            vol = float((pair.get("volume") or {}).get("h24") or 0)
+            if liq < floor_tvl or vol < floor_vol:
+                continue
+            rec = _record_from_pair(pair, slug)
+            if not rec:
+                continue
+            seen.add(key)
+            out.append(rec)
+        await asyncio.sleep(0.35)
+    out.sort(
+        key=lambda p: (
+            0 if 8 <= float(p.get("fee_apr") or 0) <= 200 else 1,
+            -min(float(p.get("fee_apr") or 0), 80.0),
+            -float(p.get("vol_24h_usd") or 0),
+        )
+    )
+    return out[:max_pools]
 
 
 async def enrich_defillama_clmm(pools: list[dict[str, Any]], limit: int = 40) -> list[dict[str, Any]]:

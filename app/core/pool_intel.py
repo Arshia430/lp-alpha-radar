@@ -234,16 +234,18 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         elif k == "underlying_tokens" and isinstance(v, list):
             existing = out.get("underlying_tokens") or []
             out[k] = list({*existing, *v})
+    ra, rb = _yield_rank(a.get("source")), _yield_rank(b.get("source"))
     for field in ("fee_apr", "reward_apr", "apy_base", "apy_reward"):
-        ra, rb = _yield_rank(a.get("source")), _yield_rank(b.get("source"))
-        winner = b if rb > ra else a
+        va, vb = float(a.get(field) or 0), float(b.get(field) or 0)
         if rb == ra:
-            out[field] = max(float(a.get(field) or 0), float(b.get(field) or 0))
-        elif winner.get(field) not in (None, ""):
-            out[field] = float(winner.get(field) or 0)
-    if _yield_rank(b.get("source")) > _yield_rank(a.get("source")):
-        out["fee_source"] = b.get("source")
-        out["fee_estimated"] = False
+            out[field] = max(va, vb)
+            continue
+        preferred, other = (vb, va) if rb > ra else (va, vb)
+        out[field] = preferred if preferred > 0 else other
+    winner = b if rb > ra else a
+    if float(winner.get("fee_apr") or 0) > 0 or float(winner.get("apy_base") or 0) > 0:
+        out["fee_source"] = winner.get("fee_source") or winner.get("source")
+        out["fee_estimated"] = bool(winner.get("fee_estimated"))
     src_a = a.get("source")
     src_b = b.get("source")
     sources = list({src_a, src_b} - {None})
@@ -287,7 +289,8 @@ def passes_phantom_filter(pool: dict[str, Any], category: str) -> bool:
     if category == CATEGORY_CLMM:
         if tvl < TVL_TRAP_MIN:
             return False
-        if vol < VOL_MIN_CLMM_USD:
+        measured = str(pool.get("fee_source") or pool.get("source") or "") in ("defillama", "vfat")
+        if vol < VOL_MIN_CLMM_USD and not measured:
             return False
         return True
     if category in (CATEGORY_YIELD, CATEGORY_LENDING):
