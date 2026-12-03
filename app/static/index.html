@@ -343,6 +343,25 @@ function feeLabel(p) {
   return prefix + apr.toFixed(1) + '%' + src;
 }
 
+function aprRangeLabel(p) {
+  if (p.apr_band_label) return `<span class="text-slate-500 text-[10px] block">@${esc(p.apr_band_label)}</span>`;
+  if (p.apr_band_min_pct == null || p.apr_band_max_pct == null) return '';
+  const lo = Number(p.apr_band_min_pct);
+  const hi = Number(p.apr_band_max_pct);
+  return `<span class="text-slate-500 text-[10px] block">@${lo >= 0 ? '+' : ''}${lo.toFixed(1)}%…${hi >= 0 ? '+' : ''}${hi.toFixed(1)}%</span>`;
+}
+
+function applyAprBandFromPool(p, spot) {
+  if (p.apr_band_min_pct == null || p.apr_band_max_pct == null) {
+    applyBand(0.05);
+    return;
+  }
+  const lo = Number(p.apr_band_min_pct) / 100;
+  const hi = Number(p.apr_band_max_pct) / 100;
+  $('calcPa').value = (spot * (1 + lo)).toPrecision(8);
+  $('calcPb').value = (spot * (1 + hi)).toPrecision(8);
+}
+
 function bestNow(list) {
   const quality = (p) => {
     const apr = Math.min(Number(p.total_real_apr || 0), 80);
@@ -402,7 +421,7 @@ function renderMobileCards() {
       <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span>
         <button class="m-star text-amber-300">${watchSet().has(poolKey(p))?'★':'☆'}</button></div>
       <div class="text-slate-500">${esc(p.chain)} · ${esc(p.dex)} · TVL ${fmt(p.tvl_usd)}</div>
-      <div>Net ${(p.net_apr||0).toFixed(1)}% · Eff ${(p.effective_apr||p.total_apr||0).toFixed(1)}%</div>
+      <div>Net ${(p.net_apr||0).toFixed(1)}% · Eff ${(p.effective_apr||p.total_apr||0).toFixed(1)}% ${aprRangeLabel(p)}</div>
       <div class="text-[10px]">${esc(p.category||'')} · ${esc((p.risk_tags||[]).join(' '))}</div>
       <div class="text-[10px] text-slate-400">${esc(p.optional_hedge||'No perp hedge (optional)')}</div>
       ${p.direct_pool_url?`<a href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener" class="text-emerald-400">Open Pool ↗</a>`:''}
@@ -450,7 +469,7 @@ function renderPools() {
       <td class="p-2">${fmt(p.est_fee_usd_day, 0)}</td>
       <td class="p-2">${feeLabel(p)}<br/><span class="text-slate-500">rew ${(p.reward_apr||0).toFixed(1)}%</span></td>
       <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
-      <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}%</td>
+      <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}% ${aprRangeLabel(p)}</td>
       <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
       <td class="p-2 text-[10px]"><code>${esc(addr)}</code>${verifiedBadge(p)}
         ${p.contract_verified?'<button class="text-cyan-400 btn-copy-addr">Copy 0x…</button>':''}</td>
@@ -573,10 +592,11 @@ function openCalculator(p) {
   switchTab('calculator');
   const spot = poolSpot(p);
   $('calcSpot').value = spot;
+  const bandNote = p.apr_band_label ? ` · APR band ${esc(p.apr_band_label)}` : '';
   $('calcMeta').innerHTML = `<div class="font-bold text-accent">${esc(p.name)}</div>
-    <div>${esc(p.chain)} · ${esc(p.dex)} · real fee ${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}% · reward ${(p.reward_apr||0).toFixed(1)}% · fee flow ${fmt(p.est_fee_usd_day,0)}/day</div>
+    <div>${esc(p.chain)} · ${esc(p.dex)} · real fee ${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}% · reward ${(p.reward_apr||0).toFixed(1)}% · fee flow ${fmt(p.est_fee_usd_day,0)}/day${bandNote}</div>
     <div class="text-slate-500">${p.is_hidden_gem ? 'Money maker' : 'Not a money-maker filter match'} · ${esc((p.risk_tags||[]).join(' '))}</div>`;
-  applyBand(0.05);
+  applyAprBandFromPool(p, spot);
   previewSim();
   runCalc();
 }

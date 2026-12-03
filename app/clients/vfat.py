@@ -140,6 +140,26 @@ def _symbols(pool: dict[str, Any]) -> tuple[str, str, str]:
     return t0, t1, label or f"{t0}/{t1}"
 
 
+def _price_band(farm: dict[str, Any]) -> dict[str, Any]:
+    """vfat reports which price band the quoted APR assumes (vs current price)."""
+    band = farm.get("guaranteedAprPricePercentRange")
+    if not isinstance(band, dict):
+        return {}
+    lo = _num(band.get("minPricePercent"))
+    hi = _num(band.get("maxPricePercent"))
+    width = _num(band.get("widthPercent"))
+    if width <= 0 and lo == 0 and hi == 0:
+        return {}
+    label = f"{lo:+.1f}%…{hi:+.1f}%"
+    out = {
+        "apr_band_min_pct": round(lo, 2),
+        "apr_band_max_pct": round(hi, 2),
+        "apr_band_width_pct": round(width, 2) if width > 0 else round(hi - lo, 2),
+        "apr_band_label": label,
+    }
+    return out
+
+
 def _pool_address(chain: str, pool: dict[str, Any], farm_addr: str) -> str | None:
     for raw in (pool.get("address"), pool.get("poolId"), farm_addr):
         if is_valid_pool_contract(chain, raw):
@@ -197,7 +217,7 @@ def _farm_record(farm: dict[str, Any]) -> dict[str, Any] | None:
             fee_dec = fv / 10_000.0
         elif fv > 0:
             fee_dec = fv
-    return {
+    rec: dict[str, Any] = {
         "source": "vfat",
         "category": CATEGORY_CLMM,
         "pool_id": f"vfat:{chain}:{farm_addr or pair}",
@@ -228,6 +248,8 @@ def _farm_record(farm: dict[str, Any]) -> dict[str, Any] | None:
         "wash_trade_flag": False,
         "is_ve33_dex": False,
     }
+    rec.update(_price_band(farm))
+    return rec
 
 
 _PER_CHAIN_CAP = 40

@@ -390,9 +390,16 @@ def test_vfat_v4_record_keeps_lp_and_reward_apr() -> None:
                 "apr": 63.5,
                 "poolLiquidity": 250000,
             },
+            "guaranteedAprPricePercentRange": {
+                "minPricePercent": -12.5,
+                "maxPricePercent": 8.0,
+                "widthPercent": 20.5,
+            },
         }
     )
     assert rec is not None
+    assert rec["apr_band_label"] == "-12.5%…+8.0%"
+    assert rec["apr_band_min_pct"] == -12.5
     assert rec["chain"] == "hyperevm"
     assert rec["dex"] == "Project X"
     assert rec["name"] == "WETH/USDC"

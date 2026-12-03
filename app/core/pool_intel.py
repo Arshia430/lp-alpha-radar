@@ -254,6 +254,9 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     out["sources"] = sources
     if out.get("geckoterminal_verified"):
         out["geckoterminal_url"] = a.get("geckoterminal_url") or b.get("geckoterminal_url")
+    for band_key in ("apr_band_min_pct", "apr_band_max_pct", "apr_band_width_pct", "apr_band_label"):
+        if not out.get(band_key):
+            out[band_key] = b.get(band_key) or a.get(band_key)
     return out
 
 
