@@ -398,8 +398,10 @@ def test_vfat_v4_record_keeps_lp_and_reward_apr() -> None:
         }
     )
     assert rec is not None
-    assert rec["apr_band_label"] == "-12.5%…+8.0%"
-    assert rec["apr_band_min_pct"] == -12.5
+    assert rec["apr_band_label"] != "-12.5%…+8.0%"
+    assert rec["apr_band_min_pct"] < -11
+    assert rec["apr_band_max_pct"] > 8
+    assert rec["apr_already_concentrated"] is True
     assert rec["chain"] == "hyperevm"
     assert rec["dex"] == "Project X"
     assert rec["name"] == "WETH/USDC"
@@ -479,6 +481,11 @@ def test_clmm_il_and_risk_gate_cash() -> None:
     assert sim["concentration_multiplier"] > 1
     assert sim["break_even_days"] > 0
     assert sim["il_m10_pct"] < 0
+    already = simulate_range(
+        10_000, 40.0, 100.0, 95.0, 105.0, apr_already_concentrated=True, quoted_lower=95.0, quoted_upper=105.0
+    )
+    assert already["concentrated_apr"] == 40.0
+    assert already["concentration_multiplier"] == 1.0
     portfolio = PortfolioState(100_000.0, 0.02, 1, 40_000.0)
     trade = TradeProposal(10_000, 2_000, 0.03, 0, 5000, 3500, "ETH", "USDC", 5)
     assert evaluate_go_no_go(portfolio, trade).decision == "NO-GO"

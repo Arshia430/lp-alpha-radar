@@ -235,15 +235,46 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
             existing = out.get("underlying_tokens") or []
             out[k] = list({*existing, *v})
     ra, rb = _yield_rank(a.get("source")), _yield_rank(b.get("source"))
-    for field in ("fee_apr", "reward_apr", "apy_base", "apy_reward"):
+    exclusive = bool(
+        a.get("routes_exclusive")
+        or b.get("routes_exclusive")
+        or a.get("gauge_only")
+        or b.get("gauge_only")
+        or (
+            (float(a.get("gauge_reward_apr") or a.get("reward_apr") or 0) > 0)
+            and (float(b.get("direct_fee_apr") or b.get("fee_apr") or 0) > 0)
+            and {a.get("source"), b.get("source")} == {"vfat", "geckoterminal"}
+        )
+        or (
+            (float(b.get("gauge_reward_apr") or b.get("reward_apr") or 0) > 0)
+            and (float(a.get("direct_fee_apr") or a.get("fee_apr") or 0) > 0)
+            and {a.get("source"), b.get("source")} == {"vfat", "geckoterminal"}
+        )
+    )
+    for field in ("fee_apr", "reward_apr", "apy_base", "apy_reward", "direct_fee_apr", "gauge_reward_apr"):
         va, vb = float(a.get(field) or 0), float(b.get(field) or 0)
+        if exclusive and field in ("fee_apr", "apy_base", "direct_fee_apr"):
+            # Keep measured VFAT fee APR. Do not fill a missing VFAT fee with a Gecko estimate.
+            vfat_fee = None
+            if a.get("source") == "vfat" or a.get("fee_source") == "vfat":
+                vfat_fee = float(a.get(field) or a.get("direct_fee_apr") or a.get("fee_apr") or 0)
+            if b.get("source") == "vfat" or b.get("fee_source") == "vfat":
+                other_fee = float(b.get(field) or b.get("direct_fee_apr") or b.get("fee_apr") or 0)
+                vfat_fee = other_fee if vfat_fee is None else max(vfat_fee, other_fee)
+            if vfat_fee is not None:
+                out[field] = vfat_fee
+                continue
         if rb == ra:
             out[field] = max(va, vb)
             continue
         preferred, other = (vb, va) if rb > ra else (va, vb)
         out[field] = preferred if preferred > 0 else other
     winner = b if rb > ra else a
-    if float(winner.get("fee_apr") or 0) > 0 or float(winner.get("apy_base") or 0) > 0:
+    if exclusive and (a.get("source") == "vfat" or b.get("source") == "vfat"):
+        out["fee_source"] = "vfat"
+        out["fee_estimated"] = bool((a if a.get("source") == "vfat" else b).get("fee_estimated"))
+        out["routes_exclusive"] = True
+    elif float(winner.get("fee_apr") or 0) > 0 or float(winner.get("apy_base") or 0) > 0:
         out["fee_source"] = winner.get("fee_source") or winner.get("source")
         out["fee_estimated"] = bool(winner.get("fee_estimated"))
     src_a = a.get("source")
@@ -254,9 +285,27 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     out["sources"] = sources
     if out.get("geckoterminal_verified"):
         out["geckoterminal_url"] = a.get("geckoterminal_url") or b.get("geckoterminal_url")
-    for band_key in ("apr_band_min_pct", "apr_band_max_pct", "apr_band_width_pct", "apr_band_label"):
-        if not out.get(band_key):
-            out[band_key] = b.get(band_key) or a.get(band_key)
+    for band_key in (
+        "apr_band_min_pct",
+        "apr_band_max_pct",
+        "apr_band_width_pct",
+        "apr_band_label",
+        "apr_already_concentrated",
+        "prior_week_apr",
+        "yield_as_of",
+        "replay_farm_type",
+        "tick_spacing",
+        "chain_id",
+        "fee_income_source",
+        "active_liquidity_usd",
+        "volume_usd_7d",
+        "vfat_farm_type",
+        "vfat_protocol_id",
+        "deposit_kind",
+        "gauge_unverified",
+    ):
+        if out.get(band_key) in (None, "", 0, False) and (b.get(band_key) not in (None, "") or a.get(band_key) not in (None, "")):
+            out[band_key] = b.get(band_key) if b.get(band_key) not in (None, "") else a.get(band_key)
     return out
 
 

@@ -82,6 +82,7 @@
           <button type="button" id="btnResetFilters" class="px-2 py-1 rounded border border-slate-600 text-slate-400">Reset Filters</button>
         </div>
         <label class="flex items-center gap-2"><input type="checkbox" id="fHideTraps" /> Hide Traps</label>
+        <label class="flex items-center gap-2"><input type="checkbox" id="fQualityOnly" /> Quality only</label>
         <input id="searchBox" placeholder="Search pair / DEX" class="bg-panel border border-border rounded px-2 py-1 flex-1 min-w-[160px]" />
         <button id="btnRefresh" class="bg-cyan-900/40 border border-cyan-700 px-3 py-1 rounded hover:bg-cyan-800/50">Refresh scan</button>
       </div>
@@ -98,7 +99,7 @@
               <th class="p-2">Vol / Vol·TVL</th>
               <th class="p-2 cursor-pointer" data-sort="est_fee_usd_day">Fee $/day</th>
               <th class="p-2 cursor-pointer" data-sort="fee_apr">Fee APR</th>
-              <th class="p-2 cursor-pointer" data-sort="fee_reward_apr">Fee+Reward</th>
+              <th class="p-2 cursor-pointer" data-sort="fee_reward_apr">Route APR</th>
               <th class="p-2 cursor-pointer" data-sort="net_apr">Net APR</th>
               <th class="p-2">Hedge / Funding</th>
               <th class="p-2">Pool</th>
@@ -122,6 +123,7 @@
       </div>
       <div id="goBanner" class="hidden mb-4 p-4 rounded border text-center text-xl font-bold"></div>
       <div id="simBox" class="hidden mb-3 border border-border rounded p-3 text-[11px] space-y-1"></div>
+      <div id="replayBox" class="hidden mb-3 border border-border rounded p-3 text-[11px] space-y-1"></div>
       <div class="grid md:grid-cols-2 gap-4 mb-4">
         <div class="border border-border rounded p-3 space-y-2" id="calcMeta">
           <p class="text-slate-500">Select a pool from Tab 1</p>
@@ -276,9 +278,11 @@ function renderSourceBadges(status) {
   const labels = { geckoterminal:'Gecko', defillama:'Llama', vfat:'vfat', lighter:'Lighter', hyperliquid:'HL' };
   el.innerHTML = Object.entries(labels).map(([k,lb]) => {
     const row = status[k] || {};
-    const ok = (row.count || 0) > 0 || !row.error;
-    const cls = ok ? 'border-emerald-800 text-emerald-400' : 'border-red-800 text-red-400';
-    return `<span class="px-1.5 py-0.5 border rounded ${cls}">${lb} ${row.count??0}</span>`;
+    const partial = typeof row.error === 'string' && row.error.startsWith('partial:');
+    const ok = ((row.count || 0) > 0 && !row.error) || partial;
+    const cls = partial ? 'border-amber-700 text-amber-300' : (ok ? 'border-emerald-800 text-emerald-400' : 'border-red-800 text-red-400');
+    const note = row.error ? ` · ${esc(String(row.error).slice(0, 42))}` : '';
+    return `<span class="px-1.5 py-0.5 border rounded ${cls}" title="${esc(row.error || '')}">${lb} ${row.count??0}${partial ? ' partial' : ''}${(!ok && row.error) ? note : ''}</span>`;
   }).join('');
 }
 
@@ -392,6 +396,7 @@ function filteredPools() {
     if (activeCategory !== 'all' && (p.category || 'CLMM / DEX') !== activeCategory) return false;
     if (activePreset === 'vfat' && !(p.vfat_supported || (p.dex||'').toLowerCase().includes('aerodrome'))) return false;
     if ($('fHideTraps').checked && p.trap_risk) return false;
+    if ($('fQualityOnly') && $('fQualityOnly').checked && p.quality_ok === false) return false;
     if (q && !(`${p.name} ${p.dex} ${p.chain}`.toLowerCase().includes(q))) return false;
     return true;
   });
@@ -421,7 +426,7 @@ function renderMobileCards() {
       <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span>
         <button class="m-star text-amber-300">${watchSet().has(poolKey(p))?'★':'☆'}</button></div>
       <div class="text-slate-500">${esc(p.chain)} · ${esc(p.dex)} · TVL ${fmt(p.tvl_usd)}</div>
-      <div>Net ${(p.net_apr||0).toFixed(1)}% · Eff ${(p.effective_apr||p.total_apr||0).toFixed(1)}% ${aprRangeLabel(p)}</div>
+      <div>Net ${(p.net_apr||0).toFixed(1)}% · fee ${(p.real_fee_apr||0).toFixed(1)}% · ${p.routes_exclusive ? 'gauge' : 'rew'} ${(p.reward_apr||0).toFixed(1)}% ${aprRangeLabel(p)}</div>
       <div class="text-[10px]">${esc(p.category||'')} · ${esc((p.risk_tags||[]).join(' '))}</div>
       <div class="text-[10px] text-slate-400">${esc(p.optional_hedge||'No perp hedge (optional)')}</div>
       ${p.direct_pool_url?`<a href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener" class="text-emerald-400">Open Pool ↗</a>`:''}
@@ -429,6 +434,7 @@ function renderMobileCards() {
       <div class="flex flex-wrap gap-2 pt-1">
         ${p.contract_verified?`<button class="text-cyan-400 m-copy">Copy 0x…</button>`:''}
         <button class="text-emerald-400 m-sim">Simulate</button>
+        <button class="text-emerald-300 m-replay">Replay</button>
         <button class="text-slate-300 m-contract">Contracts</button>
         <button class="text-cyan-400 m-hedge">Hedge</button>
       </div>`;
@@ -438,6 +444,8 @@ function renderMobileCards() {
     if (ms) ms.onclick = () => toggleWatch(poolKey(p));
     const msim = card.querySelector('.m-sim');
     if (msim) msim.onclick = () => openCalculator(p);
+    const mrp = card.querySelector('.m-replay');
+    if (mrp) mrp.onclick = () => runReplay(p);
     card.querySelector('.m-contract').onclick = () => openContracts(p);
     card.querySelector('.m-hedge').onclick = () => openCalculator(p);
     wrap.appendChild(card);
@@ -467,8 +475,8 @@ function renderPools() {
       <td class="p-2">${fmt(p.tvl_usd)}</td>
       <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
       <td class="p-2">${fmt(p.est_fee_usd_day, 0)}</td>
-      <td class="p-2">${feeLabel(p)}<br/><span class="text-slate-500">rew ${(p.reward_apr||0).toFixed(1)}%</span></td>
-      <td class="p-2">${(p.fee_reward_apr ?? ((p.fee_apr||0)+(p.reward_apr||0))).toFixed(1)}%</td>
+      <td class="p-2">${feeLabel(p)}<br/><span class="text-slate-500">${p.routes_exclusive ? 'gauge' : 'rew'} ${(p.reward_apr||0).toFixed(1)}%</span></td>
+      <td class="p-2">${(p.fee_reward_apr ?? p.net_apr ?? 0).toFixed(1)}%<br/><span class="text-slate-500">${esc(p.yield_route || '')}</span></td>
       <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}% ${aprRangeLabel(p)}</td>
       <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
       <td class="p-2 text-[10px]"><code>${esc(addr)}</code>${verifiedBadge(p)}
@@ -480,10 +488,13 @@ function renderPools() {
       <td class="p-2 text-[10px] text-amber-500/90">${esc(risk)}</td>
       <td class="p-2 space-y-1">
         <button class="text-cyan-400 underline btn-hedge block touch-manipulation">Simulate / Go-NoGo</button>
+        <button class="text-emerald-300 underline btn-replay block touch-manipulation">Replay 7D</button>
         <button class="text-amber-300 btn-star">${watchSet().has(poolKey(p))?'★':'☆'}</button>
         <button class="text-slate-300 underline btn-contract block touch-manipulation">Contracts</button>
       </td>`;
     tr.querySelector('.btn-hedge').onclick = () => openCalculator(p);
+    const rp = tr.querySelector('.btn-replay');
+    if (rp) rp.onclick = () => runReplay(p);
     const st = tr.querySelector('.btn-star');
     if (st) st.onclick = () => toggleWatch(poolKey(p));
     tr.querySelector('.btn-contract').onclick = () => openContracts(p);
@@ -560,31 +571,91 @@ function applyBand(band) {
   $('calcPb').value = (mark * (1 + band)).toPrecision(8);
 }
 
-function previewSim() {
+function quotedBandPrices(p, spot) {
+  if (p.apr_band_min_pct == null || p.apr_band_max_pct == null) return [null, null];
+  return [spot * (1 + Number(p.apr_band_min_pct) / 100), spot * (1 + Number(p.apr_band_max_pct) / 100)];
+}
+
+async function previewSim() {
   const box = $('simBox');
   if (!selectedPool) return;
   const capital = +$('calcLp').value || 0;
   const apr = +(selectedPool.total_real_apr ?? selectedPool.real_fee_apr ?? selectedPool.fee_apr ?? 0);
   const pa = +$('calcPa').value;
   const pb = +$('calcPb').value;
+  const spot = +$('calcSpot').value || 1;
   box.classList.remove('hidden');
   if (!(pb > pa && pa > 0 && capital > 0)) {
     box.innerHTML = '<span class="text-amber-300">Set a valid range (upper &gt; lower) and capital.</span>';
     return;
   }
-  const ratio = Math.sqrt(pa / pb);
-  const mult = Math.max(1, Math.min(12, (1 / (1 - ratio)) / 4));
-  const conc = apr * mult;
-  const daily = capital * (conc / 100) / 365;
-  const il = (r) => (2 * Math.sqrt(r) / (1 + r) - 1);
-  const il10 = il(0.9);
-  const be = daily > 0 ? Math.abs(capital * il10) / daily : 0;
+  const [qlo, qhi] = quotedBandPrices(selectedPool, spot);
+  let sim;
+  try {
+    const r = await fetch('/api/calculator/simulate', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        capital_usd: capital,
+        apr,
+        p_now: spot,
+        p_lower: pa,
+        p_upper: pb,
+        apr_already_concentrated: !!selectedPool.apr_already_concentrated,
+        quoted_lower: qlo,
+        quoted_upper: qhi,
+      }),
+    });
+    sim = await r.json();
+    if (!r.ok) throw new Error(sim.detail || 'simulate failed');
+  } catch (err) {
+    box.innerHTML = `<span class="text-amber-300">Simulation unavailable: ${esc(err.message)}</span>`;
+    return;
+  }
+  const note = sim.apr_already_concentrated
+    ? (sim.apr_rescaled_for_range ? 'Quoted APR rescaled to the chosen range' : 'Quoted APR already assumes this concentrated band')
+    : 'Pool-wide APR scaled by range concentration';
   box.innerHTML = `<div class="text-emerald-300 font-bold text-sm">Simulation</div>
-    <div>Pool fee APR <b>${apr.toFixed(1)}%</b> · range multiplier <b>${mult.toFixed(2)}x</b> · concentrated APR <b>${conc.toFixed(1)}%</b></div>
-    <div>On $${capital.toLocaleString()}: about <b>$${daily.toFixed(2)}/day</b> · <b>$${(daily*7).toFixed(2)}/week</b></div>
-    <div>IL if price −10%: <b>${(il10*100).toFixed(2)}%</b> ($${ (capital*il10).toFixed(0) }) · −20% ${(il(0.8)*100).toFixed(2)}% · +20% ${(il(1.2)*100).toFixed(2)}% · +50% ${(il(1.5)*100).toFixed(2)}%</div>
-    <div>Days of yield to offset a −10% IL: <b>${be.toFixed(1)}</b></div>
+    <div>Route APR <b>${apr.toFixed(1)}%</b> · range factor <b>${Number(sim.concentration_multiplier).toFixed(2)}x</b> · range APR <b>${Number(sim.concentrated_apr).toFixed(1)}%</b></div>
+    <div class="text-slate-500">${esc(note)}</div>
+    <div>On $${capital.toLocaleString()}: about <b>$${Number(sim.daily_yield_usd).toFixed(2)}/day</b> · <b>$${Number(sim.weekly_yield_usd).toFixed(2)}/week</b></div>
+    <div>CLMM IL if price −10%: <b>${sim.il_m10_pct}%</b> ($${sim.il_m10_usd}) · −20% ${sim.il_m20_pct}% · +20% ${sim.il_p20_pct}% · +50% ${sim.il_p50_pct}%</div>
+    <div class="text-slate-500">Full-range IL −10% would be ${sim.il_m10_full_range_pct}%.</div>
+    <div>Days of yield to offset a −10% IL: <b>${sim.break_even_days}</b></div>
     <div class="text-slate-500">Pool-wide fee flow ≈ ${fmt(selectedPool.est_fee_usd_day, 0)} / day (all LPs).</div>`;
+}
+
+async function runReplay(p) {
+  selectedPool = p;
+  switchTab('calculator');
+  const box = $('replayBox');
+  box.classList.remove('hidden');
+  box.innerHTML = '<div class="text-amber-300">Running 7D historical replay… this can take 30–40 seconds.</div>';
+  const money = (n) => (n == null || Number.isNaN(Number(n))) ? '—' : ('$' + Number(n).toFixed(2));
+  const pct1 = (n) => (n == null || Number.isNaN(Number(n))) ? '—' : (Number(n).toFixed(1) + '%');
+  try {
+    const r = await fetch('/api/replay', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        chain: p.chain,
+        pool_address: p.pool_address,
+        days: 7,
+        tick_spacing: p.tick_spacing || null,
+        pool: p,
+      }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.detail || 'replay failed');
+    const tone = j.status === 'verified' ? 'text-emerald-300' : (j.status === 'unverified' ? 'text-amber-300' : 'text-red-300');
+    box.innerHTML = `<div class="${tone} font-bold">Replay ${esc(j.status || 'failed')}${j.cached ? ' · cached' : ''}</div>
+      <div>LP end ${money(j.ending_value_usd)} · HODL ${money(j.hodl_end_usd)} · vs HODL ${money(j.pnl_vs_hodl_usd)}</div>
+      <div>Fees ${money(j.fees_usd)} · time in range ${pct1(j.time_in_range_pct)} · drawdown ${pct1(j.drawdown_pct)}</div>
+      <div>Fee method: ${esc(j.fee_method || 'unknown')}</div>
+      <div class="text-slate-400">${esc(j.reason || j.drawdown_note || 'Replay complete')}</div>`;
+  } catch (err) {
+    box.innerHTML = `<div class="text-red-300">Replay failed: ${esc(err.message)}</div>`;
+  }
 }
 
 function openCalculator(p) {
@@ -594,8 +665,12 @@ function openCalculator(p) {
   $('calcSpot').value = spot;
   const bandNote = p.apr_band_label ? ` · APR band ${esc(p.apr_band_label)}` : '';
   $('calcMeta').innerHTML = `<div class="font-bold text-accent">${esc(p.name)}</div>
-    <div>${esc(p.chain)} · ${esc(p.dex)} · real fee ${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}% · reward ${(p.reward_apr||0).toFixed(1)}% · fee flow ${fmt(p.est_fee_usd_day,0)}/day${bandNote}</div>
-    <div class="text-slate-500">${p.is_hidden_gem ? 'Money maker' : 'Not a money-maker filter match'} · ${esc((p.risk_tags||[]).join(' '))}</div>`;
+    <div>${esc(p.chain)} · ${esc(p.dex)} · fee ${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}% · ${p.routes_exclusive ? 'gauge' : 'reward'} ${(p.reward_apr||0).toFixed(1)}% · net ${(p.net_apr??p.total_real_apr??0).toFixed(1)}% (${esc(p.yield_route||'')}) · fee flow ${fmt(p.est_fee_usd_day,0)}/day${bandNote}</div>
+    <div class="text-slate-500">${esc((p.quality_labels||[]).join(' ') || 'No quality flags')} ${p.prior_week_apr!=null ? '· prior week APR '+Number(p.prior_week_apr).toFixed(1)+'%' : ''}</div>
+    <div class="text-slate-500">${p.is_hidden_gem ? 'Money maker' : 'Not a money-maker filter match'} · ${esc((p.risk_tags||[]).join(' '))}</div>
+    <button type="button" id="btnReplay" class="mt-1 border border-emerald-800 px-2 py-1 rounded text-emerald-300">Run 7D replay</button>`;
+  const replayBtn = $('btnReplay');
+  if (replayBtn) replayBtn.onclick = () => runReplay(p);
   applyAprBandFromPool(p, spot);
   previewSim();
   runCalc();
@@ -643,9 +718,10 @@ async function runCalc() {
     const sim = j.simulation;
     const box = $('simBox');
     box.classList.remove('hidden');
-    box.innerHTML = `<b>CLMM range</b> mult ${sim.concentration_multiplier} · concentrated APR ${sim.concentrated_apr}%<br/>
+    box.innerHTML = `<b>CLMM range</b> factor ${sim.concentration_multiplier} · range APR ${sim.concentrated_apr}%<br/>
       Daily $${sim.daily_yield_usd} · Weekly $${sim.weekly_yield_usd}<br/>
-      IL -10% ${sim.il_m10_pct}% ($${sim.il_m10_usd}) · -20% ${sim.il_m20_pct}% · +20% ${sim.il_p20_pct}% · +50% ${sim.il_p50_pct}%<br/>
+      CLMM IL -10% ${sim.il_m10_pct}% ($${sim.il_m10_usd}) · -20% ${sim.il_m20_pct}% · +20% ${sim.il_p20_pct}% · +50% ${sim.il_p50_pct}%<br/>
+      Full-range IL -10% ${sim.il_m10_full_range_pct ?? '—'}%<br/>
       Break-even days (offset -10% IL): ${sim.break_even_days}<br/>
       Max allowed USD: ${j.max_allowed_usd} · Optional short units: ${(snap.short_units||0).toFixed(4)}`;
   }
@@ -774,6 +850,7 @@ document.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
   renderPools();
 });
 $('fHideTraps').addEventListener('change', renderPools);
+if ($('fQualityOnly')) $('fQualityOnly').addEventListener('change', renderPools);
 $('searchBox').addEventListener('input', renderPools);
 document.querySelectorAll('.cat-pill').forEach(btn => btn.onclick = () => {
   activeCategory = btn.dataset.cat;
@@ -792,6 +869,7 @@ $('btnResetFilters').onclick = () => {
   activePreset = 'all';
   activeCategory = 'all';
   $('fHideTraps').checked = false;
+  if ($('fQualityOnly')) $('fQualityOnly').checked = false;
   $('searchBox').value = '';
   $('chainFilter').value = 'all';
   document.querySelectorAll('.preset-pill, .cat-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));

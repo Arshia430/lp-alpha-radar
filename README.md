@@ -68,7 +68,11 @@ Or connect the repo in Render; it will read `render.yaml` automatically.
 
 ## Features
 
-- Background scan cache (180s refresh): GeckoTerminal + DefiLlama + Lighter + Hyperliquid
+- Background scan cache: GeckoTerminal + DefiLlama + VFAT + Lighter + Hyperliquid
+- Direct LP fee APR and staked gauge APR stay on separate routes
+- VFAT price bands converted from tick offsets; CLMM range simulator uses concentrated IL
+- Optional quality filter for stale, new, thin, estimated-fee, and APR-spike pools
+- On-demand 7D historical replay versus holding the tokens
 - Contract inspector with explorer / DexScreener / Gecko links
 - V3 hedge calculator with GO/NO-GO risk gates
 - Ratio-priced volatile/volatile position monitor (e.g. HYPE/ETH)

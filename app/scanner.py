@@ -34,7 +34,9 @@ from app.config import (
 )
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
 from app.core.pool_intel import build_verified_links, merge_pool_records, passes_phantom_filter
+from app.core.quality import assess_quality
 from app.core.validators import is_valid_pool_contract
+from app.core.yield_routes import apply_route_yield, routes_are_exclusive
 from app.core.risk_engine import (
     continuous_alpha_score,
     est_fee_usd_day,
@@ -133,7 +135,7 @@ def classify_pair(p: dict[str, Any]) -> dict[str, Any]:
 
 
 def apply_true_yield(p: dict[str, Any]) -> dict[str, Any]:
-    """Split LP fee APR from emissions. ve(3,3) swap fees accrue to voters, not LPs."""
+    """Split LP fee APR from emissions. Exclusive routes are never added together."""
     ve33 = bool(p.get("is_ve33_dex")) or is_ve33_dex(
         str(p.get("dex") or ""), str(p.get("source") or ""), str(p.get("name") or "")
     )
@@ -149,12 +151,19 @@ def apply_true_yield(p: dict[str, Any]) -> dict[str, Any]:
     )
     volume_fee = float(p.get("fee_apr") or 0)
     if measured or (ve33 and llama):
-        real = float(p.get("apy_base") or 0)
+        real = float(p.get("direct_fee_apr") if p.get("direct_fee_apr") is not None else p.get("apy_base") or 0)
         if real <= 0 and not ve33:
             real = float(p.get("fee_apr") or 0)
-        reward = float(p.get("apy_reward") or p.get("reward_apr") or 0)
+        reward = float(
+            p.get("gauge_reward_apr")
+            if p.get("gauge_reward_apr") is not None
+            else p.get("apy_reward") or p.get("reward_apr") or 0
+        )
         p["voter_fee_apr"] = None
-        p["unverified_gauge"] = False
+        if p.get("gauge_unverified"):
+            p["unverified_gauge"] = True
+        else:
+            p["unverified_gauge"] = bool(p.get("unverified_gauge")) and not measured
     elif ve33:
         p["voter_fee_apr"] = round(volume_fee, 4)
         real = 0.0
@@ -166,10 +175,14 @@ def apply_true_yield(p: dict[str, Any]) -> dict[str, Any]:
         p["voter_fee_apr"] = None
         p["unverified_gauge"] = False
     p["is_ve33_dex"] = ve33
+    p["direct_fee_apr"] = round(real, 4)
+    p["gauge_reward_apr"] = round(reward, 4)
     p["real_fee_apr"] = round(real, 4)
     p["reward_apr"] = round(reward, 4)
-    p["total_real_apr"] = round(real + reward, 4)
     p["fee_apr"] = p["real_fee_apr"]
+    if p.get("routes_exclusive") is None:
+        p["routes_exclusive"] = routes_are_exclusive(p)
+    apply_route_yield(p)
     return p
 
 
@@ -267,6 +280,10 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
         risk_tags.append("[VE(3,3)]")
     if p.get("vfat_supported"):
         risk_tags.append("[VFAT]")
+    p = assess_quality(p)
+    for label in p.get("quality_labels") or []:
+        if label not in risk_tags:
+            risk_tags.append(label)
     p = build_verified_links(p)
     oh = optional_hedge_label(hedge)
     out = dict(p)
@@ -288,14 +305,24 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "hedge": hedge,
             "optional_hedge": oh,
             "direct_pool_url": p.get("direct_pool_url"),
-            "fee_reward_apr": round(fee_apr + reward_apr, 2),
+            "fee_reward_apr": round(float(p.get("fee_reward_apr") if p.get("fee_reward_apr") is not None else net), 2),
             "total_apr": round(eff, 2),
             "real_fee_apr": p.get("real_fee_apr"),
             "total_real_apr": p.get("total_real_apr"),
+            "direct_fee_apr": p.get("direct_fee_apr"),
+            "gauge_reward_apr": p.get("gauge_reward_apr"),
+            "routes_exclusive": p.get("routes_exclusive"),
+            "yield_route": p.get("yield_route"),
             "voter_fee_apr": p.get("voter_fee_apr"),
             "unverified_gauge": p.get("unverified_gauge"),
             "fee_estimated": p.get("fee_estimated"),
             "est_fee_usd_day": round(est_fee_usd_day(p), 2),
+            "quality_flags": p.get("quality_flags") or [],
+            "quality_labels": p.get("quality_labels") or [],
+            "quality_ok": p.get("quality_ok", True),
+            "prior_week_apr": p.get("prior_week_apr"),
+            "apr_vs_prior_week": p.get("apr_vs_prior_week"),
+            "apr_already_concentrated": bool(p.get("apr_already_concentrated")),
         }
     )
     return out
@@ -364,7 +391,11 @@ async def scan_all_with_status(
     status = {
         "geckoterminal": {"count": len(gt), "error": gt_err},
         "defillama": {"count": len(ll), "error": ll_err},
-        "vfat": {"count": len(vf), "error": vf_err},
+        "vfat": {
+            "count": len(vf),
+            "error": vf_err,
+            "detail": getattr(vfat, "last_scan_detail", lambda: {})(),
+        },
         **perps.perp_source_status(),
     }
     return enriched, status
