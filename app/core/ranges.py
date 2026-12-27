@@ -90,6 +90,37 @@ async def load_price_history(
     return await llama_daily_prices(chain, token0, token1, days, end)
 
 
+def _quoted(pool_meta: dict[str, Any] | None, p_now: float) -> tuple[float | None, float | None]:
+    from app.core.quote import quoted_price_band
+
+    return quoted_price_band(pool_meta or {}, p_now)
+
+
+def _apply_round_trip(
+    window: dict[str, Any],
+    capital_usd: float,
+    pool_meta: dict[str, Any] | None,
+) -> dict[str, Any]:
+    from app.core.rebalance import estimate_round_trip_cost
+
+    if window.get("status") == "failed" or window.get("pnl_usd") is None:
+        return window
+    meta = pool_meta or {}
+    costs = estimate_round_trip_cost(str(meta.get("chain") or ""), capital_usd, meta.get("fee_tier"))
+    gross = float(window["pnl_usd"])
+    window["gross_pnl_usd"] = round(gross, 2)
+    window["gas_usd"] = costs["gas_usd"]
+    window["swap_usd"] = costs["swap_usd"]
+    window["cost_note"] = costs["note"]
+    window["pnl_usd"] = round(gross - float(costs["total_usd"]), 2)
+    if window.get("ending_value_usd") is not None:
+        window["ending_value_usd"] = round(float(window["ending_value_usd"]) - float(costs["total_usd"]), 2)
+    hodl_end = window.get("hodl_end_usd")
+    if hodl_end is not None:
+        window["pnl_vs_hodl_usd"] = round(float(window["pnl_usd"]) - (float(hodl_end) - capital_usd), 2)
+    return window
+
+
 def width_pct_for_replay(p_now: float, p_lower: float, p_upper: float) -> float:
     if p_now <= 0:
         return 20.0
@@ -136,6 +167,8 @@ async def compare_range_history(
                 hist_err=hist_err,
                 pool_meta=pool_meta,
                 apr_already_concentrated=apr_already_concentrated,
+                quoted_lower=_quoted(pool_meta, p_now)[0],
+                quoted_upper=_quoted(pool_meta, p_now)[1],
             )
             row["windows"][str(days)] = window
         comparisons.append(row)
@@ -162,6 +195,8 @@ async def _one_window(
     hist_err: str | None,
     pool_meta: dict[str, Any] | None,
     apr_already_concentrated: bool,
+    quoted_lower: float | None = None,
+    quoted_upper: float | None = None,
 ) -> dict[str, Any]:
     lower = float(suggestion["p_lower"])
     upper = float(suggestion["p_upper"])
@@ -176,11 +211,13 @@ async def _one_window(
             fee_apr=fee_apr,
             reward_apr=reward_apr,
             apr_already_concentrated=apr_already_concentrated,
+            quoted_lower=quoted_lower,
+            quoted_upper=quoted_upper,
         )
         local["source"] = "daily_prices"
         local["range_lower"] = lower
         local["range_upper"] = upper
-        return local
+        return _apply_round_trip(local, capital_usd, pool_meta)
     width = width_pct_for_replay(p_now, lower, upper)
     vfat = None
     if pool_address:
@@ -220,19 +257,27 @@ async def _one_window(
             "drawdown_pct": vfat.get("drawdown_pct"),
             "cached": vfat.get("cached"),
         }
-    if history:
-        local = replay_daily_range(
-            history,
-            p_lower=float(suggestion["p_lower"]),
-            p_upper=float(suggestion["p_upper"]),
-            capital_usd=capital_usd,
-            fee_apr=fee_apr,
-            reward_apr=reward_apr,
-            apr_already_concentrated=apr_already_concentrated,
+        return _apply_round_trip(
+            {
+                "source": "vfat",
+                "kind": "historical",
+                "status": vfat.get("status"),
+                "verified": bool(vfat.get("verified")),
+                "reason": (vfat.get("reason") or "") + "; VFAT width is centered and is not the displayed absolute range",
+                "days": days,
+                "fees_usd": None if fees is None else round(fees, 2),
+                "rewards_usd": None if rewards is None else round(rewards, 2),
+                "price_change_usd": None if price_change is None else round(price_change, 2),
+                "pnl_usd": None if pnl is None else round(pnl, 2),
+                "hodl_end_usd": None if hodl is None else round(hodl, 2),
+                "ending_value_usd": None if ending is None else round(ending, 2),
+                "time_in_range_pct": vfat.get("time_in_range_pct"),
+                "drawdown_pct": vfat.get("drawdown_pct"),
+                "cached": vfat.get("cached"),
+            },
+            capital_usd,
+            pool_meta,
         )
-        local["source"] = "daily_prices"
-        local["vfat_reason"] = None if not vfat else (vfat.get("reason") or vfat.get("status"))
-        return local
     return {
         "source": "none",
         "kind": "estimate",

@@ -6,7 +6,7 @@ from typing import Any
 
 from app.core.calculator import concentrated_il_pct, simulate_range
 from app.core.profit import estimate_plan_profit, profit_breakdown
-from app.core.quote import route_aprs
+from app.core.quote import quoted_price_band, route_aprs
 from app.core.ranges import _one_window
 from app.core.rebalance import estimate_move_cost
 
@@ -52,6 +52,8 @@ def historical_profit_card(
     price_change = _num(window.get("price_change_usd"))
     if price_change is None and ending is not None and fees is not None:
         price_change = ending - capital - fees - (rewards or 0.0)
+    gas = _num(window.get("gas_usd"))
+    swap = _num(window.get("swap_usd"))
     hodl_profit = None if hodl_end is None else hodl_end - capital
     vs_hodl = None
     if lp_pnl is not None and hodl_profit is not None:
@@ -72,19 +74,21 @@ def historical_profit_card(
         fees_usd=fees,
         rewards_usd=0.0 if rewards is None else rewards,
         price_change_usd=price_change,
-        gas_usd=None,
-        swap_usd=None,
+        gas_usd=gas,
+        swap_usd=swap,
         hodl_usd=hodl_profit,
         kind="historical" if kind == "historical" else "estimate",
         verified=verified,
-        missing=["gas_usd", "swap_usd"],
+        missing=[name for name, value in (("gas_usd", gas), ("swap_usd", swap)) if value is None],
         notes=[
             "LP and holding use the same 30-day window and starting amount.",
-            "Fees and rewards are parts of the LP result, not added again.",
+            "Fees and rewards are scaled to this range and are not added again.",
+            "Gas and swap costs are entry and exit estimates, deducted once.",
             window.get("reason") or "",
+            window.get("cost_note") or "",
         ],
     )
-    # Keep the historical net even when gas is unknown; this card is not a realized wallet result.
+    # pnl_usd already deducts entry and exit costs once.
     if lp_pnl is not None:
         card["net_profit_usd"] = round(lp_pnl, 2)
         card["net_profit_pct"] = round(lp_pnl / capital * 100.0, 2) if capital else None
@@ -193,8 +197,10 @@ async def run_plan_history(
         hist_err=hist_err,
         pool_meta=pool,
         apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
+        quoted_lower=quoted_price_band(pool, p_now)[0],
+        quoted_upper=quoted_price_band(pool, p_now)[1],
     )
     window["yield_route"] = route
-    window["fee_apr_used"] = fee_apr
-    window["reward_apr_used"] = reward_apr
+    window["fee_apr_quoted"] = fee_apr
+    window["reward_apr_quoted"] = reward_apr
     return window

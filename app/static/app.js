@@ -139,12 +139,22 @@ function poolSpot(p) {
 }
 
 function poolFeeApr(position) {
-  const match = pools.find((p) =>
+  const match = poolMatch(position);
+  const apr = Number(match?.net_apr ?? match?.real_fee_apr ?? match?.fee_apr);
+  return Number.isFinite(apr) && apr > 0 ? apr : 0;
+}
+
+function quotedBound(position, pool, side) {
+  if (!pool || pool.apr_band_min_pct == null || pool.apr_band_max_pct == null || !(position.mark_px > 0)) return null;
+  const pct = side === "min" ? Number(pool.apr_band_min_pct) : Number(pool.apr_band_max_pct);
+  return position.mark_px * (1 + pct / 100);
+}
+
+function poolMatch(position) {
+  return pools.find((p) =>
     (position.pool_address && p.pool_address && p.pool_address.toLowerCase() === String(position.pool_address).toLowerCase())
     || (p.name === position.name && p.chain === position.chain)
   );
-  const apr = Number(match?.net_apr ?? match?.real_fee_apr ?? match?.fee_apr);
-  return Number.isFinite(apr) && apr > 0 ? apr : 0;
 }
 
 function quoteLabel(p, price) {
@@ -213,6 +223,8 @@ function profitCard(profit) {
       <span>Fees</span><span>${money(profit.fees_usd)}</span>
       <span>Rewards</span><span>${money(profit.rewards_usd)}</span>
       <span>Price change / IL</span><span>${money(profit.price_change_usd)}</span>
+      <span>Gas, entry and exit (est.)</span><span>${money(profit.gas_usd)}</span>
+      <span>Swap costs, entry and exit (est.)</span><span>${money(profit.swap_usd)}</span>
       <span>LP end value</span><span>${money(profit.lp_end_usd)}</span>
       <span>Holding end value</span><span>${money(profit.hodl_end_usd)}</span>
       <span>Holding profit, same 30 days</span><span>${money(profit.hodl_profit_usd)}</span>
@@ -318,7 +330,7 @@ async function compareHistory() {
   $("compareBox").innerHTML = (j.comparisons || []).map((row) => {
     const w30 = row.windows?.["30"] || {};
     const w90 = row.windows?.["90"] || {};
-    const line = (w) => `${esc(w.kind || w.status || "missing")} · net ${money(w.pnl_usd)} · fees ${money(w.fees_usd)} · inventory ${money(w.price_change_usd)} · in range ${pct(w.time_in_range_pct)} · ${w.verified ? "verified" : "unverified"}`;
+    const line = (w) => `${esc(w.kind || w.status || "missing")} · net ${money(w.pnl_usd)} · fees ${money(w.fees_usd)} · gas ${money(w.gas_usd)} · swap ${money(w.swap_usd)} · inventory ${money(w.price_change_usd)} · in range ${pct(w.time_in_range_pct)} · ${w.verified ? "verified" : "unverified"}`;
     return `<div style="margin-top:8px"><b>${esc(row.label)}</b><div>30d: ${line(w30)}</div><div>90d: ${line(w90)}</div><div class="muted">${esc(w30.reason || w90.reason || "Inventory includes token USD price moves, not only impermanent loss.")}</div></div>`;
   }).join("") || "No comparison returned.";
 }
@@ -345,6 +357,7 @@ async function runHedgeReplay() {
       ticker: selectedPool.hedge?.ticker || selectedPool.token0_symbol || "ETH",
       volatile_is_token0: selectedPool.volatile_token0 !== false,
       apr_already_concentrated: !!selectedPool.apr_already_concentrated,
+      pool: selectedPool,
     }),
   });
   const j = await r.json();
@@ -456,6 +469,8 @@ async function loadPositions() {
           fee_apr: poolFeeApr(p),
           chain: p.chain,
           apr_already_concentrated: true,
+          quoted_lower: quotedBound(p, poolMatch(p), "min"),
+          quoted_upper: quotedBound(p, poolMatch(p), "max"),
         }),
       }).then((res) => res.json()).then((adv) => {
         const box = $("advice-" + p.id);

@@ -22,6 +22,21 @@ _GAS_USD = {
 _SWAP_BPS = 8.0  # 0.08% pool fee plus a small buffer, applied to the out-of-range inventory
 
 
+def estimate_round_trip_cost(chain: str, capital_usd: float, fee_tier: float | None = None) -> dict[str, Any]:
+    """Entry and exit cost for a new LP, charged once each."""
+    gas = _GAS_USD.get((chain or "").lower(), 1.0)
+    swap_rate = (fee_tier if fee_tier and fee_tier > 0 else _SWAP_BPS / 10_000.0) + 0.0005
+    # A USD deposit usually swaps about half into the other token, then swaps back on exit.
+    swap = capital_usd * 0.5 * swap_rate * 2.0
+    return {
+        "gas_usd": round(gas * 2.0, 2),
+        "swap_usd": round(swap, 2),
+        "total_usd": round(gas * 2.0 + swap, 2),
+        "kind": "estimate",
+        "note": "Entry and exit gas and swap costs are estimates, charged once, not live quotes.",
+    }
+
+
 def estimate_move_cost(chain: str, capital_usd: float, fee_tier: float | None = None) -> dict[str, Any]:
     gas = _GAS_USD.get((chain or "").lower(), 1.0)
     swap_rate = (fee_tier if fee_tier and fee_tier > 0 else _SWAP_BPS / 10_000.0) + 0.0005
@@ -49,6 +64,8 @@ def advise_rebalance(
     fee_tier: float | None = None,
     apr_already_concentrated: bool = True,
     days_horizon: int = 14,
+    quoted_lower: float | None = None,
+    quoted_upper: float | None = None,
 ) -> dict[str, Any]:
     status = range_status(p_now, p_lower, p_upper)
     cost = estimate_move_cost(chain, capital_usd, fee_tier)
@@ -59,6 +76,8 @@ def advise_rebalance(
         new_lower,
         new_upper,
         apr_already_concentrated=apr_already_concentrated,
+        quoted_lower=quoted_lower,
+        quoted_upper=quoted_upper,
     )
     expected_income = float(new_sim["daily_yield_usd"]) * days_horizon
     stay_income = 0.0 if status == "OUT OF RANGE" else float(
@@ -69,6 +88,8 @@ def advise_rebalance(
             p_lower,
             p_upper,
             apr_already_concentrated=apr_already_concentrated,
+            quoted_lower=quoted_lower,
+            quoted_upper=quoted_upper,
         )["daily_yield_usd"]
     ) * days_horizon
     reasons: list[str] = []

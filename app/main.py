@@ -421,6 +421,9 @@ class HedgeReplayBody(BaseModel):
     leverage: float = ISOLATED_LEVERAGE
     volatile_is_token0: bool = True
     apr_already_concentrated: bool = False
+    quoted_lower: float | None = None
+    quoted_upper: float | None = None
+    pool: dict[str, Any] = Field(default_factory=dict)
 
 
 class RebalanceBody(BaseModel):
@@ -434,6 +437,9 @@ class RebalanceBody(BaseModel):
     new_upper: float | None = None
     fee_tier: float | None = None
     apr_already_concentrated: bool = False
+    quoted_lower: float | None = None
+    quoted_upper: float | None = None
+    reward_apr: float = 0.0
 
 
 class WalletImportBody(BaseModel):
@@ -577,6 +583,14 @@ async def api_range_compare(body: RangeCompareBody) -> dict[str, Any]:
 async def api_hedge_replay(body: HedgeReplayBody) -> dict[str, Any]:
     from app.core.hedge_replay import replay_lp_with_hedge
 
+    from app.core.quote import quoted_price_band, route_aprs
+
+    pool = body.pool or {}
+    fee_apr, reward_apr, _route = route_aprs(pool) if pool else (body.fee_apr, body.reward_apr, "")
+    p_ref = body.p_lower and body.p_upper and (body.p_lower + body.p_upper) / 2.0
+    quoted_lower, quoted_upper = body.quoted_lower, body.quoted_upper
+    if pool and p_ref:
+        quoted_lower, quoted_upper = quoted_price_band(pool, float(p_ref))
     return await replay_lp_with_hedge(
         chain=body.chain,
         token0=body.token0_address,
@@ -584,14 +598,16 @@ async def api_hedge_replay(body: HedgeReplayBody) -> dict[str, Any]:
         p_lower=body.p_lower,
         p_upper=body.p_upper,
         capital_usd=body.capital_usd,
-        fee_apr=body.fee_apr,
-        reward_apr=body.reward_apr,
+        fee_apr=fee_apr,
+        reward_apr=reward_apr,
         days=body.days,
         venue=body.venue,
         ticker=body.ticker,
         leverage=body.leverage,
         volatile_is_token0=body.volatile_is_token0,
-        apr_already_concentrated=body.apr_already_concentrated,
+        apr_already_concentrated=bool(pool.get("apr_already_concentrated")) if pool else body.apr_already_concentrated,
+        quoted_lower=quoted_lower,
+        quoted_upper=quoted_upper,
     )
 
 
@@ -612,6 +628,8 @@ async def api_rebalance_advice(body: RebalanceBody) -> dict[str, Any]:
         new_upper=new_upper,
         fee_tier=body.fee_tier,
         apr_already_concentrated=body.apr_already_concentrated,
+        quoted_lower=body.quoted_lower,
+        quoted_upper=body.quoted_upper,
     )
 
 

@@ -273,6 +273,8 @@ async def replay_lp_with_hedge(
     leverage: float = 10.0,
     volatile_is_token0: bool = True,
     apr_already_concentrated: bool = False,
+    quoted_lower: float | None = None,
+    quoted_upper: float | None = None,
 ) -> dict[str, Any]:
     if days not in (7, 30, 90):
         return {"status": "failed", "verified": False, "reason": "days must be 7, 30, or 90"}
@@ -293,7 +295,17 @@ async def replay_lp_with_hedge(
         fee_apr=fee_apr,
         reward_apr=reward_apr,
         apr_already_concentrated=apr_already_concentrated,
+        quoted_lower=quoted_lower,
+        quoted_upper=quoted_upper,
     )
+    from app.core.rebalance import estimate_round_trip_cost
+
+    costs = estimate_round_trip_cost(chain, capital_usd, None)
+    if lp.get("pnl_usd") is not None:
+        lp["gross_pnl_usd"] = lp["pnl_usd"]
+        lp["gas_usd"] = costs["gas_usd"]
+        lp["swap_usd"] = costs["swap_usd"]
+        lp["pnl_usd"] = round(float(lp["pnl_usd"]) - float(costs["total_usd"]), 2)
     end_ms = _now_ms()
     start_ms = end_ms - days * 86400 * 1000
     venue_l = (venue or "hyperliquid").lower()

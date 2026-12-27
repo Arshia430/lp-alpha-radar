@@ -88,6 +88,51 @@ def test_historical_card_compares_same_window_and_does_not_double_count() -> Non
     assert missing["headline"] is None
 
 
+def test_concentrated_apr_is_scaled_down_for_a_wider_range() -> None:
+    from app.core.local_replay import replay_daily_range
+
+    prices = [(f"2026-12-{i+1:02d}", 1.0, 250.0) for i in range(8)]
+    spot = 1.0 / 250.0
+    narrow = replay_daily_range(
+        prices,
+        p_lower=spot * 0.996,
+        p_upper=spot * 1.005,
+        capital_usd=1000,
+        fee_apr=497.55,
+        apr_already_concentrated=True,
+        quoted_lower=spot * 0.996,
+        quoted_upper=spot * 1.005,
+    )
+    wide = replay_daily_range(
+        prices,
+        p_lower=spot * 0.791,
+        p_upper=spot * 1.209,
+        capital_usd=1000,
+        fee_apr=497.55,
+        apr_already_concentrated=True,
+        quoted_lower=spot * 0.996,
+        quoted_upper=spot * 1.005,
+    )
+    assert wide["apr_rescaled_for_range"] is True
+    assert wide["fee_apr_used"] < 100
+    assert wide["fees_usd"] < narrow["fees_usd"]
+    assert wide["fees_usd"] < 80
+
+
+def test_round_trip_costs_are_deducted_once() -> None:
+    from app.core.ranges import _apply_round_trip
+
+    window = _apply_round_trip(
+        {"status": "unverified", "pnl_usd": 40.0, "ending_value_usd": 1040.0, "hodl_end_usd": 1010.0},
+        1000,
+        {"chain": "base", "fee_tier": 0.003},
+    )
+    assert window["gas_usd"] > 0
+    assert window["swap_usd"] > 0
+    assert window["pnl_usd"] == round(40.0 - window["gas_usd"] - window["swap_usd"], 2)
+    assert window["gross_pnl_usd"] == 40.0
+
+
 def test_history_window_uses_the_displayed_bounds() -> None:
     history = [
         ("2026-01-01", 1.0, 200.0),

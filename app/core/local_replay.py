@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from app.core.calculator import concentration_multiplier
+from app.core.calculator import scale_apr_for_range
 from app.core.v3_math import amount0_at_price, amount1_at_price, liquidity_from_value
 
 
@@ -40,6 +40,8 @@ def replay_daily_range(
     fee_apr: float,
     reward_apr: float = 0.0,
     apr_already_concentrated: bool = False,
+    quoted_lower: float | None = None,
+    quoted_upper: float | None = None,
 ) -> dict[str, Any]:
     """Walk daily USD marks and estimate LP fees, IL, and HODL."""
     if len(prices) < 3 or p_lower <= 0 or p_upper <= p_lower or capital_usd <= 0:
@@ -91,9 +93,26 @@ def replay_daily_range(
         )
     days = max(1, len(prices) - 1)
     time_in_range = in_range_days / len(prices) * 100.0
-    conc = 1.0 if apr_already_concentrated else concentration_multiplier(p_lower, p_upper, p0)
-    fee_usd = capital_usd * (fee_apr / 100.0) * conc * (time_in_range / 100.0) * days / 365.0
-    reward_usd = capital_usd * (reward_apr / 100.0) * (time_in_range / 100.0) * days / 365.0
+    fee_used, fee_scale, fee_rescaled = scale_apr_for_range(
+        fee_apr,
+        p0,
+        p_lower,
+        p_upper,
+        apr_already_concentrated=apr_already_concentrated,
+        quoted_lower=quoted_lower,
+        quoted_upper=quoted_upper,
+    )
+    reward_used, reward_scale, reward_rescaled = scale_apr_for_range(
+        reward_apr,
+        p0,
+        p_lower,
+        p_upper,
+        apr_already_concentrated=apr_already_concentrated and reward_apr > 0,
+        quoted_lower=quoted_lower,
+        quoted_upper=quoted_upper,
+    )
+    fee_usd = capital_usd * (fee_used / 100.0) * (time_in_range / 100.0) * days / 365.0
+    reward_usd = capital_usd * (reward_used / 100.0) * (time_in_range / 100.0) * days / 365.0
     ending = last_lp + fee_usd + reward_usd
     hodl_end = last_hodl
     peak = capital_usd
@@ -120,6 +139,11 @@ def replay_daily_range(
         "time_in_range_pct": round(time_in_range, 2),
         "drawdown_pct": round(worst * 100.0, 2),
         "fee_method": "daily_apr_estimate",
+        "fee_apr_quoted": fee_apr,
+        "fee_apr_used": round(fee_used, 4),
+        "reward_apr_used": round(reward_used, 4),
+        "apr_scale": round(fee_scale if fee_apr > 0 else reward_scale, 4),
+        "apr_rescaled_for_range": bool(fee_rescaled or reward_rescaled),
         "series": series,
         "start_price": p0,
         "end_price": prices[-1][1] / prices[-1][2],

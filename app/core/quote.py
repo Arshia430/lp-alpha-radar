@@ -61,6 +61,17 @@ def pair_quote(
     }
 
 
+def quoted_price_band(pool: dict[str, Any], p_now: float) -> tuple[float | None, float | None]:
+    """Convert the pool's quoted APR band into absolute pair prices."""
+    if p_now <= 0 or pool.get("apr_band_min_pct") is None or pool.get("apr_band_max_pct") is None:
+        return None, None
+    lower = p_now * (1.0 + float(pool["apr_band_min_pct"]) / 100.0)
+    upper = p_now * (1.0 + float(pool["apr_band_max_pct"]) / 100.0)
+    if upper <= lower or lower <= 0:
+        return None, None
+    return lower, upper
+
+
 def route_aprs(pool: dict[str, Any]) -> tuple[float, float, str]:
     """Return (fee APR, reward APR, route) without adding exclusive routes."""
     fee = float(pool.get("real_fee_apr") or pool.get("direct_fee_apr") or pool.get("fee_apr") or 0)
