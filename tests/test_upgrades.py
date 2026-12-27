@@ -218,9 +218,12 @@ def test_plan_wallet_and_rebalance_endpoints() -> None:
         assert plan.status_code == 200
         body = plan.json()
         assert body["recommended"]["p_lower"] < body["p_now"] < body["recommended"]["p_upper"]
-        assert body["profit"]["kind"] == "estimate"
-        assert body["profit"]["vs_hodl_usd"] is not None
-        assert body["profit"]["gas_usd"] is not None
+        assert body["period_label"] == "Last 30 days"
+        assert body["profit"]["period_label"] == "Last 30 days"
+        assert body["scenarios"]["label"] == "Price-shock scenarios"
+        assert body["profit"]["kind"] in {"historical", "estimate", "unavailable"}
+        if body["profit"].get("available") is False:
+            assert body["profit"]["headline"] is None
         bad = client.post("/api/wallet/import", json={"address": "not-a-wallet"})
         assert bad.status_code == 200
         assert bad.json()["ok"] is False

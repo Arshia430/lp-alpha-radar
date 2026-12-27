@@ -1,0 +1,82 @@
+"""Pair price quotes with an explicit direction."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def _sym(pool: dict[str, Any], key: str, fallback: str) -> str:
+    return str(pool.get(key) or pool.get(key.replace("_symbol", "")) or fallback).upper()
+
+
+def _px(value: Any) -> float | None:
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def pair_quote(
+    pool: dict[str, Any],
+    history: list[tuple[str, float, float]] | None = None,
+) -> dict[str, Any]:
+    """Return token1 per token0, with a readable label.
+
+    Uniswap-style pool price is token1 per token0. USD marks are converted
+    with token0_usd / token1_usd. A missing price is never replaced with 1.
+    """
+    t0 = _sym(pool, "token0_symbol", "TOKEN0")
+    t1 = _sym(pool, "token1_symbol", "TOKEN1")
+    px0 = _px(pool.get("token0_price_usd"))
+    px1 = _px(pool.get("token1_price_usd"))
+    source = "pool USD marks"
+    if (px0 is None or px1 is None) and history:
+        _, hx0, hx1 = history[-1]
+        px0 = px0 or _px(hx0)
+        px1 = px1 or _px(hx1)
+        source = "latest daily USD marks"
+    if px0 is None or px1 is None:
+        return {
+            "price": None,
+            "label": f"{t1} per {t0}",
+            "token0": t0,
+            "token1": t1,
+            "available": False,
+            "source": None,
+            "reason": "Token USD prices are missing, so the pair quote cannot be shown.",
+        }
+    price = px0 / px1
+    return {
+        "price": price,
+        "label": f"{t1} per {t0}",
+        "token0": t0,
+        "token1": t1,
+        "token0_usd": px0,
+        "token1_usd": px1,
+        "available": True,
+        "source": source,
+        "reason": None,
+        "display": f"{price:.6g} {t1} per {t0}",
+    }
+
+
+def route_aprs(pool: dict[str, Any]) -> tuple[float, float, str]:
+    """Return (fee APR, reward APR, route) without adding exclusive routes."""
+    fee = float(pool.get("real_fee_apr") or pool.get("direct_fee_apr") or pool.get("fee_apr") or 0)
+    reward = float(pool.get("gauge_reward_apr") or pool.get("reward_apr") or 0)
+    route = str(pool.get("yield_route") or "")
+    exclusive = bool(pool.get("routes_exclusive"))
+    if exclusive and route == "gauge":
+        return 0.0, reward, "gauge"
+    if exclusive and route in {"fees", "fee"}:
+        return fee, 0.0, "fees"
+    if exclusive and reward > fee:
+        return 0.0, reward, "gauge"
+    if exclusive:
+        return fee, 0.0, "fees"
+    if fee > 0 and reward > 0:
+        return fee, reward, "fees_and_rewards"
+    if reward > 0 and fee <= 0:
+        return 0.0, reward, "rewards"
+    return fee, 0.0, route or "fees"

@@ -132,14 +132,22 @@ async function loadScanner() {
 }
 
 function poolSpot(p) {
-  if (p.pair_type === "volatile_volatile" && p.hedge?.mark_px > 0) return Number(p.hedge.mark_px);
-  if (p.token0_price_usd > 0) return Number(p.token0_price_usd);
-  if (p.hedge?.mark_px > 0) return Number(p.hedge.mark_px);
-  return 1;
+  const px0 = Number(p.token0_price_usd || 0);
+  const px1 = Number(p.token1_price_usd || 0);
+  if (px0 > 0 && px1 > 0) return px0 / px1;
+  return null;
+}
+
+function quoteLabel(p, price) {
+  const t0 = p.token0_symbol || p.token0 || "token0";
+  const t1 = p.token1_symbol || p.token1 || "token1";
+  if (price == null || Number.isNaN(Number(price))) return `${t1} per ${t0}`;
+  return `${Number(price).toPrecision(6)} ${t1} per ${t0}`;
 }
 
 function openPlan(p) {
   selectedPool = p;
+  plan = null;
   switchTab("plan");
   renderPlanShell();
   runPlan();
@@ -153,7 +161,7 @@ function renderPlanShell() {
   }
   $("planEmpty").classList.add("hidden");
   $("planBody").classList.remove("hidden");
-  $("planPool").innerHTML = `<b>${esc(selectedPool.name)}</b><div class="muted">${esc(selectedPool.chain)} · ${esc(selectedPool.dex)} · spot ${poolSpot(selectedPool)}</div>`;
+  $("planPool").innerHTML = `<b>${esc(selectedPool.name)}</b><div class="muted">${esc(selectedPool.chain)} · ${esc(selectedPool.dex)}</div><div id="planQuote">${esc(quoteLabel(selectedPool, poolSpot(selectedPool)))}</div>`;
 }
 
 function rangeVisual(pNow, lower, upper) {
@@ -175,42 +183,68 @@ function rangeVisual(pNow, lower, upper) {
 
 function profitCard(profit) {
   if (!profit) return "";
+  if (profit.available === false) {
+    return `<div class="card">
+      <div class="muted">${esc(profit.period_label || "Last 30 days")}</div>
+      <div class="profit">Unavailable</div>
+      <p>${esc(profit.reason || "Historical result unavailable.")}</p>
+      <p class="muted">No estimate is shown as actual profit.</p>
+    </div>`;
+  }
   const net = profit.net_profit_usd;
   const cls = net == null ? "" : net >= 0 ? "pos" : "neg";
   const flags = [];
   if (!profit.verified) flags.push('<span class="kind missing">Unverified</span>');
-  if ((profit.missing || []).length) flags.push('<span class="kind missing">Missing data</span>');
   return `<div class="card">
-    <div class="row"><span class="kind ${esc(profit.kind)}">${esc(profit.kind_label)}</span>${flags.join("")}</div>
+    <div class="row"><span class="kind ${esc(profit.kind === "historical" ? "historical" : "estimate")}">${esc(profit.kind_label)}</span>${flags.join("")}</div>
     <div class="profit ${cls}">${money(net)}</div>
-    <div class="muted">${esc(profit.kind_label)} · ${pct(profit.net_profit_pct)} of ${money(profit.capital_usd, 0)}</div>
+    <div><b>${esc(profit.period_label || "Last 30 days")}</b> · ${esc(profit.headline_note || profit.kind_label)}</div>
+    <div class="muted">${pct(profit.net_profit_pct)} of ${money(profit.capital_usd, 0)} · LP result for this range</div>
     <div class="break" style="margin-top:10px">
       <span>Fees</span><span>${money(profit.fees_usd)}</span>
       <span>Rewards</span><span>${money(profit.rewards_usd)}</span>
       <span>Price change / IL</span><span>${money(profit.price_change_usd)}</span>
-      <span>Gas${profit.kind === "estimate" ? " (est.)" : ""}</span><span>${money(profit.gas_usd)}</span>
-      <span>Swap costs${profit.kind === "estimate" ? " (est.)" : ""}</span><span>${money(profit.swap_usd)}</span>
-      <span>Hedge funding${profit.kind === "estimate" ? " (est.)" : ""}</span><span>${money(profit.hedge_funding_usd)}</span>
-      <span>Versus holding${profit.kind === "estimate" ? " (−10% shock)" : ""}</span><span>${money(profit.vs_hodl_usd)}</span>
+      <span>LP end value</span><span>${money(profit.lp_end_usd)}</span>
+      <span>Holding end value</span><span>${money(profit.hodl_end_usd)}</span>
+      <span>Holding profit, same 30 days</span><span>${money(profit.hodl_profit_usd)}</span>
+      <span>LP versus holding, same 30 days</span><span>${money(profit.vs_hodl_usd)}</span>
     </div>
-    <p class="muted">${esc((profit.notes || []).join(" "))}</p>
-    ${(profit.missing || []).length ? `<p class="muted">Missing: ${esc(profit.missing.join(", "))}</p>` : ""}
+    <p class="muted">${esc((profit.notes || []).filter(Boolean).join(" "))}</p>
+  </div>`;
+}
+
+function scenarioCard(scenarios) {
+  if (!scenarios) return "";
+  return `<div class="card">
+    <b>${esc(scenarios.label || "Price-shock scenarios")}</b>
+    <p class="muted">${esc(scenarios.note || "")}</p>
+    ${(scenarios.rows || []).map((row) => `<div class="break" style="margin-top:8px">
+      <span>${esc(row.label)} · LP</span><span>${money(row.lp_profit_usd)}</span>
+      <span>${esc(row.label)} · holding</span><span>${money(row.hodl_profit_usd)}</span>
+      <span>${esc(row.label)} · LP vs holding</span><span>${money(row.vs_hodl_usd)}</span>
+    </div>`).join("")}
   </div>`;
 }
 
 async function runPlan() {
   if (!selectedPool) return;
   const amount = Number($("planAmount").value || 0);
-  $("planResult").innerHTML = '<div class="card muted">Calculating a range from recent volatility…</div>';
+  $("planResult").innerHTML = '<div class="card muted">Loading the last 30 days for this range…</div>';
   try {
+    const payload = { pool: selectedPool, capital_usd: amount };
+    if (plan?.selected_range) {
+      payload.p_lower = plan.selected_range.p_lower;
+      payload.p_upper = plan.selected_range.p_upper;
+    }
     const r = await fetch("/api/plan", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pool: selectedPool, capital_usd: amount, p_now: poolSpot(selectedPool) }),
+      body: JSON.stringify(payload),
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || "plan failed");
     plan = j;
+    if ($("planQuote") && j.quote?.display) $("planQuote").textContent = j.quote.display;
     const rec = j.recommended;
     $("calcPa").value = rec.p_lower;
     $("calcPb").value = rec.p_upper;
@@ -221,10 +255,12 @@ async function runPlan() {
         <div class="muted">Recommended range</div>
         <div class="profit">${Number(rec.p_lower).toPrecision(6)} – ${Number(rec.p_upper).toPrecision(6)}</div>
         <div>${pct(rec.lower_pct)} to ${pct(rec.upper_pct)} from the current price</div>
+        <div class="muted">${esc(j.quote?.display || quoteLabel(selectedPool, j.p_now))}</div>
         ${rangeVisual(j.p_now, rec.p_lower, rec.p_upper)}
         <div class="muted">30-day realized volatility ${pct(j.realized_vol_pct)} · ${esc(j.vol_source)}</div>
       </div>
       ${profitCard(j.profit)}
+      ${scenarioCard(j.scenarios)}
       <div class="card">
         <b>Other ranges</b>
         ${(j.suggestions || []).map((s) => `<button class="btn" style="width:100%;margin-top:8px" data-id="${esc(s.id)}" type="button">${esc(s.label)} · ${Number(s.p_lower).toPrecision(6)} – ${Number(s.p_upper).toPrecision(6)} (${pct(s.lower_pct)} / ${pct(s.upper_pct)})</button>`).join("")}
@@ -242,9 +278,10 @@ async function runPlan() {
         const s = (j.suggestions || []).find((x) => x.id === btn.dataset.id);
         if (!s) return;
         plan.recommended = s;
+        plan.selected_range = s;
         $("calcPa").value = s.p_lower;
         $("calcPb").value = s.p_upper;
-        runPlanWithRange(s);
+        runPlan();
       };
     });
     $("btnCompare").onclick = compareHistory;
@@ -255,9 +292,8 @@ async function runPlan() {
 }
 
 function runPlanWithRange(s) {
-  const rec = s;
-  const amount = Number($("planAmount").value || 0);
-  $("planResult").insertAdjacentHTML("afterbegin", `<div class="card"><div class="muted">Selected range</div>${rangeVisual(plan.p_now, rec.p_lower, rec.p_upper)}<div>${pct(rec.lower_pct)} / ${pct(rec.upper_pct)} · amount ${money(amount, 0)}</div></div>`);
+  if (plan) plan.selected_range = s;
+  runPlan();
 }
 
 async function compareHistory() {

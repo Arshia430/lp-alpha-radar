@@ -395,6 +395,8 @@ class PlanBody(BaseModel):
     pool: dict[str, Any] = Field(default_factory=dict)
     capital_usd: float = 1000.0
     p_now: float | None = None
+    p_lower: float | None = None
+    p_upper: float | None = None
 
 
 class RangeCompareBody(BaseModel):
@@ -440,33 +442,37 @@ class WalletImportBody(BaseModel):
 
 
 def _pool_spot(pool: dict[str, Any], fallback: float | None = None) -> float:
+    from app.core.quote import pair_quote
+
+    quote = pair_quote(pool)
+    if quote.get("available") and quote.get("price"):
+        return float(quote["price"])
     if fallback and fallback > 0:
         return float(fallback)
     if pool.get("pair_type") == "volatile_volatile" and (pool.get("hedge") or {}).get("mark_px"):
         return float(pool["hedge"]["mark_px"])
-    if float(pool.get("token0_price_usd") or 0) > 0:
-        return float(pool["token0_price_usd"])
-    if float((pool.get("hedge") or {}).get("mark_px") or 0) > 0:
-        return float(pool["hedge"]["mark_px"])
-    return 1.0
+    return 0.0
 
 
 @app.post("/api/plan")
 async def api_plan(body: PlanBody) -> dict[str, Any]:
-    from app.core.calculator import concentrated_il_pct, simulate_range
-    from app.core.profit import estimate_plan_profit
+    from app.core.plan_result import historical_profit_card, run_plan_history, shock_scenarios
+    from app.core.quote import pair_quote, route_aprs
     from app.core.ranges import load_price_history, suggest_ranges
 
     pool = body.pool or {}
     capital = float(body.capital_usd or 0)
     if capital <= 0:
         raise HTTPException(status_code=400, detail="Enter an amount greater than 0")
-    p_now = _pool_spot(pool, body.p_now)
     token0 = str(pool.get("token0_address") or "")
     token1 = str(pool.get("token1_address") or "")
     history, hist_err = (None, "token addresses missing")
     if token0 and token1:
         history, hist_err = await load_price_history(str(pool.get("chain") or ""), token0, token1, 30)
+    quote = pair_quote(pool, history)
+    p_now = float(quote["price"]) if quote.get("available") else _pool_spot(pool, body.p_now)
+    if p_now <= 0:
+        raise HTTPException(status_code=400, detail=quote.get("reason") or "Pair price unavailable")
     daily = [px0 / px1 for _, px0, px1 in (history or []) if px0 > 0 and px1 > 0]
     quoted_lo = quoted_hi = None
     if pool.get("apr_band_min_pct") is not None and pool.get("apr_band_max_pct") is not None:
@@ -479,53 +485,56 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         quoted_upper=quoted_hi,
     )
     rec = suggestion["recommended"]
-    apr = float(pool.get("net_apr") or pool.get("total_real_apr") or pool.get("fee_apr") or 0)
-    reward = float(pool.get("reward_apr") or 0) if pool.get("yield_route") == "gauge" else 0.0
-    fee_apr = float(pool.get("real_fee_apr") or pool.get("fee_apr") or apr)
-    sim = simulate_range(
-        capital,
-        apr,
-        p_now,
-        float(rec["p_lower"]),
-        float(rec["p_upper"]),
+    if body.p_lower and body.p_upper and body.p_upper > body.p_lower > 0:
+        rec = {
+            **rec,
+            "id": "selected",
+            "label": "Selected range",
+            "p_lower": float(body.p_lower),
+            "p_upper": float(body.p_upper),
+            "lower_pct": round((float(body.p_lower) / p_now - 1.0) * 100.0, 2),
+            "upper_pct": round((float(body.p_upper) / p_now - 1.0) * 100.0, 2),
+        }
+    fee_apr, reward_apr, route = route_aprs(pool)
+    window = await run_plan_history(
+        pool=pool,
+        capital_usd=capital,
+        p_now=p_now,
+        suggestion=rec,
+        history=history,
+        hist_err=hist_err,
+    )
+    profit = historical_profit_card(window, capital_usd=capital, days=30)
+    scenarios = shock_scenarios(
+        capital_usd=capital,
+        fee_apr=fee_apr + reward_apr,
+        p_now=p_now,
+        p_lower=float(rec["p_lower"]),
+        p_upper=float(rec["p_upper"]),
+        chain=str(pool.get("chain") or ""),
+        fee_tier=pool.get("fee_tier"),
         apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
         quoted_lower=quoted_lo,
         quoted_upper=quoted_hi,
     )
-    il_usd = capital * concentrated_il_pct(p_now, p_now * 0.9, float(rec["p_lower"]), float(rec["p_upper"]))
-    from app.core.rebalance import estimate_move_cost
-
-    costs = estimate_move_cost(str(pool.get("chain") or ""), capital, pool.get("fee_tier"))
-    hedge = pool.get("hedge") if isinstance(pool.get("hedge"), dict) else {}
-    hedge_funding = None
-    if hedge.get("hedgeable") and hedge.get("funding_apr") is not None:
-        # Short notional is about half the LP for a volatile/stable range.
-        hedge_funding = (capital * 0.5) * (float(hedge.get("funding_apr") or 0) / 100.0) * 30.0 / 365.0
-    # −10% shock on a 50/50 volatile-stable hold.
-    hodl_profit = capital * (0.5 * 0.9 + 0.5) - capital
-    profit = estimate_plan_profit(
-        capital_usd=capital,
-        daily_yield_usd=float(sim["daily_yield_usd"]),
-        days=30,
-        il_usd=il_usd,
-        reward_daily_usd=(capital * (reward / 100.0) / 365.0) if reward else 0.0,
-        gas_usd=float(costs["gas_usd"]),
-        swap_usd=float(costs["swap_usd"]),
-        hedge_funding_usd=hedge_funding,
-        hodl_profit_usd=hodl_profit,
-    )
     return {
         "p_now": p_now,
+        "quote": quote,
         "capital_usd": capital,
         "recommended": rec,
         "suggestions": suggestion["suggestions"],
         "realized_vol_pct": suggestion["realized_vol_pct"],
         "vol_source": suggestion["vol_source"],
         "history_error": hist_err,
-        "simulation": sim,
+        "yield_route": route,
+        "fee_apr_used": fee_apr,
+        "reward_apr_used": reward_apr,
+        "history": window,
         "profit": profit,
-        "kind": "estimate",
-        "verified": False,
+        "scenarios": scenarios,
+        "kind": profit.get("kind"),
+        "verified": bool(profit.get("verified")),
+        "period_label": "Last 30 days",
     }
 
 
@@ -533,22 +542,26 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
 async def api_range_compare(body: RangeCompareBody) -> dict[str, Any]:
     from app.core.ranges import compare_range_history, load_price_history, suggest_ranges
 
+    from app.core.quote import pair_quote, route_aprs
+
     pool = body.pool or {}
-    p_now = _pool_spot(pool, body.p_now)
+    token0 = str(pool.get("token0_address") or "")
+    token1 = str(pool.get("token1_address") or "")
+    history, _ = await load_price_history(str(pool.get("chain") or ""), token0, token1, 30)
+    quote = pair_quote(pool, history)
+    p_now = float(quote["price"]) if quote.get("available") else _pool_spot(pool, body.p_now)
     suggestions = body.suggestions
     if not suggestions:
-        token0 = str(pool.get("token0_address") or "")
-        token1 = str(pool.get("token1_address") or "")
-        history, _ = await load_price_history(str(pool.get("chain") or ""), token0, token1, 30)
         daily = [px0 / px1 for _, px0, px1 in (history or []) if px0 > 0 and px1 > 0]
-        suggestions = suggest_ranges(p_now=p_now, daily_prices=daily)["suggestions"]
+        suggestions = suggest_ranges(p_now=p_now or 1.0, daily_prices=daily)["suggestions"]
+    fee_apr, reward_apr, _route = route_aprs(pool)
     return await compare_range_history(
         chain=str(pool.get("chain") or ""),
         pool_address=str(pool.get("pool_address") or ""),
         p_now=p_now,
         capital_usd=float(body.capital_usd or 1000),
-        fee_apr=float(pool.get("real_fee_apr") or pool.get("fee_apr") or 0),
-        reward_apr=float(pool.get("reward_apr") or 0),
+        fee_apr=fee_apr,
+        reward_apr=reward_apr,
         token0=str(pool.get("token0_address") or ""),
         token1=str(pool.get("token1_address") or ""),
         suggestions=suggestions,
