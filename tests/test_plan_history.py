@@ -88,6 +88,17 @@ def test_historical_card_compares_same_window_and_does_not_double_count() -> Non
     assert missing["headline"] is None
 
 
+def test_scanner_merge_collapses_same_chain_address() -> None:
+    from app.scanner import merge_pools
+
+    merged = merge_pools(
+        [{"chain": "base", "pool_address": "0xABC", "name": "WETH/USDC", "source": "geckoterminal", "tvl_usd": 10}],
+        [{"chain": "base", "pool_address": "0xabc", "name": "WETH-USDC", "source": "defillama", "tvl_usd": 12}],
+    )
+    assert len(merged) == 1
+    assert set(merged[0]["sources"]) >= {"geckoterminal", "defillama"}
+
+
 def test_concentrated_apr_is_scaled_down_for_a_wider_range() -> None:
     from app.core.local_replay import replay_daily_range
 

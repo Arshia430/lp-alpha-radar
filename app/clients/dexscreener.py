@@ -52,8 +52,20 @@ async def resolve_pool(pool: dict[str, Any]) -> dict[str, Any]:
             data, err = await safe_get_json_detail(url)
         if not err and isinstance(data, dict):
             pairs = data.get("pairs") or []
-            if pairs and isinstance(pairs, list):
-                best = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+            matched = []
+            want = {str(t0).lower(), str(t1).lower()}
+            for pair in pairs if isinstance(pairs, list) else []:
+                if not isinstance(pair, dict):
+                    continue
+                if not _chain_matches(chain, str(pair.get("chainId") or "")):
+                    continue
+                base = str((pair.get("baseToken") or {}).get("address") or "").lower()
+                quote = str((pair.get("quoteToken") or {}).get("address") or "").lower()
+                if {base, quote} != want:
+                    continue
+                matched.append(pair)
+            if matched:
+                best = max(matched, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
                 paddr = best.get("pairAddress") or ""
                 if is_valid_pool_contract(chain, paddr):
                     return _apply_pair(pool, best, paddr)

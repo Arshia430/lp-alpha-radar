@@ -372,6 +372,7 @@ async def scan_all_with_status(
         p.setdefault("category", classify_category(p))
     if not fast:
         pools = await dexscreener.enrich_defillama_clmm(pools, limit=50)
+        pools = merge_pools(pools)
     if fast:
         pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:90]
     enriched: list[dict[str, Any]] = []

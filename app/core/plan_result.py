@@ -84,7 +84,7 @@ def historical_profit_card(
             "LP and holding use the same 30-day window and starting amount.",
             "Fees and rewards are scaled to this range and are not added again.",
             "Gas and swap costs are entry and exit estimates, deducted once.",
-            window.get("reason") or "",
+            (window.get("reason") or "").rstrip(".") + "." if window.get("reason") else "",
             window.get("cost_note") or "",
         ],
     )

@@ -330,7 +330,7 @@ async function compareHistory() {
   $("compareBox").innerHTML = (j.comparisons || []).map((row) => {
     const w30 = row.windows?.["30"] || {};
     const w90 = row.windows?.["90"] || {};
-    const line = (w) => `${esc(w.kind || w.status || "missing")} · net ${money(w.pnl_usd)} · fees ${money(w.fees_usd)} · gas ${money(w.gas_usd)} · swap ${money(w.swap_usd)} · inventory ${money(w.price_change_usd)} · in range ${pct(w.time_in_range_pct)} · ${w.verified ? "verified" : "unverified"}`;
+    const line = (w) => `${esc(w.kind || w.status || "missing")} · net ${money(w.pnl_usd)} · fees ${money(w.fees_usd)} · rewards ${money(w.rewards_usd ?? w.emissions_usd)} · gas ${money(w.gas_usd)} · swap ${money(w.swap_usd)} · inventory ${money(w.price_change_usd)} · in range ${pct(w.time_in_range_pct)} · ${w.verified ? "verified" : "unverified"}`;
     return `<div style="margin-top:8px"><b>${esc(row.label)}</b><div>30d: ${line(w30)}</div><div>90d: ${line(w90)}</div><div class="muted">${esc(w30.reason || w90.reason || "Inventory includes token USD price moves, not only impermanent loss.")}</div></div>`;
   }).join("") || "No comparison returned.";
 }
