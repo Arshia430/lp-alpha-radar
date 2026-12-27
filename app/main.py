@@ -493,12 +493,26 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         quoted_upper=quoted_hi,
     )
     il_usd = capital * concentrated_il_pct(p_now, p_now * 0.9, float(rec["p_lower"]), float(rec["p_upper"]))
+    from app.core.rebalance import estimate_move_cost
+
+    costs = estimate_move_cost(str(pool.get("chain") or ""), capital, pool.get("fee_tier"))
+    hedge = pool.get("hedge") if isinstance(pool.get("hedge"), dict) else {}
+    hedge_funding = None
+    if hedge.get("hedgeable") and hedge.get("funding_apr") is not None:
+        # Short notional is about half the LP for a volatile/stable range.
+        hedge_funding = (capital * 0.5) * (float(hedge.get("funding_apr") or 0) / 100.0) * 30.0 / 365.0
+    # −10% shock on a 50/50 volatile-stable hold.
+    hodl_profit = capital * (0.5 * 0.9 + 0.5) - capital
     profit = estimate_plan_profit(
         capital_usd=capital,
         daily_yield_usd=float(sim["daily_yield_usd"]),
         days=30,
         il_usd=il_usd,
         reward_daily_usd=(capital * (reward / 100.0) / 365.0) if reward else 0.0,
+        gas_usd=float(costs["gas_usd"]),
+        swap_usd=float(costs["swap_usd"]),
+        hedge_funding_usd=hedge_funding,
+        hodl_profit_usd=hodl_profit,
     )
     return {
         "p_now": p_now,

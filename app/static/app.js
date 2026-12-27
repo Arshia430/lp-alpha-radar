@@ -163,7 +163,7 @@ function rangeVisual(pNow, lower, upper) {
   const max = upper + pad;
   const left = ((lower - min) / (max - min)) * 100;
   const width = ((upper - lower) / (max - min)) * 100;
-  const now = ((pNow - min) / (max - min)) * 100;
+  const now = Math.max(0, Math.min(100, ((pNow - min) / (max - min)) * 100));
   return `<div class="range-visual">
     <div class="range-track">
       <div class="range-fill" style="left:${left}%;width:${width}%"></div>
@@ -183,15 +183,15 @@ function profitCard(profit) {
   return `<div class="card">
     <div class="row"><span class="kind ${esc(profit.kind)}">${esc(profit.kind_label)}</span>${flags.join("")}</div>
     <div class="profit ${cls}">${money(net)}</div>
-    <div class="muted">${pct(profit.net_profit_pct)} of ${money(profit.capital_usd, 0)}</div>
+    <div class="muted">${esc(profit.kind_label)} · ${pct(profit.net_profit_pct)} of ${money(profit.capital_usd, 0)}</div>
     <div class="break" style="margin-top:10px">
       <span>Fees</span><span>${money(profit.fees_usd)}</span>
       <span>Rewards</span><span>${money(profit.rewards_usd)}</span>
       <span>Price change / IL</span><span>${money(profit.price_change_usd)}</span>
-      <span>Gas</span><span>${money(profit.gas_usd)}</span>
-      <span>Swap costs</span><span>${money(profit.swap_usd)}</span>
-      <span>Hedge funding</span><span>${money(profit.hedge_funding_usd)}</span>
-      <span>Versus holding</span><span>${money(profit.vs_hodl_usd)}</span>
+      <span>Gas${profit.kind === "estimate" ? " (est.)" : ""}</span><span>${money(profit.gas_usd)}</span>
+      <span>Swap costs${profit.kind === "estimate" ? " (est.)" : ""}</span><span>${money(profit.swap_usd)}</span>
+      <span>Hedge funding${profit.kind === "estimate" ? " (est.)" : ""}</span><span>${money(profit.hedge_funding_usd)}</span>
+      <span>Versus holding${profit.kind === "estimate" ? " (−10% shock)" : ""}</span><span>${money(profit.vs_hodl_usd)}</span>
     </div>
     <p class="muted">${esc((profit.notes || []).join(" "))}</p>
     ${(profit.missing || []).length ? `<p class="muted">Missing: ${esc(profit.missing.join(", "))}</p>` : ""}

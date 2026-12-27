@@ -59,7 +59,7 @@
           <tbody id="poolBody"></tbody>
         </table>
       </div>
-      <p class="muted"><a href="/airdrop" style="color:#67e8f9">Airdrop radar</a></p>
+      <p class="muted"><a class="airdrop-link" href="/airdrop">Airdrop radar</a></p>
     </section>
 
     <section id="tab-plan" class="hidden">
@@ -112,10 +112,7 @@
         <p class="muted">Enter a public address only. Never paste a private key. This app does not sign or send transactions.</p>
         <input id="walletAddr" placeholder="0x…" autocomplete="off" spellcheck="false" autocapitalize="off" />
         <button id="btnWallet" class="btn primary" type="button" style="width:100%;margin-top:10px">Import positions</button>
-        <details>
-          <summary>Who receives this address</summary>
-          <p class="muted">VFAT receives the public address to list LP positions and any Sickle performance. Public RPC providers receive the address to look for recently closed NFTs. DefiLlama receives token contracts for USD prices. This server does not store the address or show one visitor’s import to another visitor. Providers may retain request logs.</p>
-        </details>
+        <p class="muted">VFAT receives the public address to list LP positions and any Sickle performance. Public RPC providers receive the address to look for recently closed NFTs. DefiLlama receives token contracts for USD prices. This server does not store the address or show one visitor’s import to another visitor. Providers may retain request logs.</p>
       </div>
       <div id="walletResult"></div>
     </section>

@@ -24,6 +24,18 @@ def test_profit_breakdown_keeps_kinds_and_missing_fields() -> None:
     assert est["kind"] == "estimate"
     assert est["verified"] is False
     assert "gas_usd" in est["missing"]
+    filled = estimate_plan_profit(
+        capital_usd=1000,
+        daily_yield_usd=2,
+        days=30,
+        il_usd=-40,
+        gas_usd=1.0,
+        swap_usd=2.0,
+        hedge_funding_usd=0.5,
+        hodl_profit_usd=-50,
+    )
+    assert filled["vs_hodl_usd"] is not None
+    assert filled["gas_usd"] == 1.0
     realized = profit_breakdown(
         capital_usd=1000,
         fees_usd=25,
@@ -207,6 +219,8 @@ def test_plan_wallet_and_rebalance_endpoints() -> None:
         body = plan.json()
         assert body["recommended"]["p_lower"] < body["p_now"] < body["recommended"]["p_upper"]
         assert body["profit"]["kind"] == "estimate"
+        assert body["profit"]["vs_hodl_usd"] is not None
+        assert body["profit"]["gas_usd"] is not None
         bad = client.post("/api/wallet/import", json={"address": "not-a-wallet"})
         assert bad.status_code == 200
         assert bad.json()["ok"] is False

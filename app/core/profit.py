@@ -118,18 +118,21 @@ def estimate_plan_profit(
     gas_usd: float | None = None,
     swap_usd: float | None = None,
     hedge_funding_usd: float | None = None,
+    hodl_profit_usd: float | None = None,
 ) -> dict[str, Any]:
     fees = daily_yield_usd * days
     rewards = reward_daily_usd * days
     notes = [
-        "Estimate uses the current fee rate and a price-shock IL scenario, not a forecast.",
-        "Gas, swap, and hedge funding stay blank unless a cost is supplied.",
+        "Estimate uses the current fee rate and a −10% price-shock IL scenario, not a forecast.",
+        "Gas, swap, hedge funding, and hold comparison are estimates when shown.",
     ]
     missing: list[str] = []
     if gas_usd is None:
         missing.append("gas_usd")
     if swap_usd is None:
         missing.append("swap_usd")
+    if hodl_profit_usd is None:
+        missing.append("hodl_profit_usd")
     return profit_breakdown(
         capital_usd=capital_usd,
         fees_usd=fees,
@@ -138,6 +141,7 @@ def estimate_plan_profit(
         gas_usd=gas_usd,
         swap_usd=swap_usd,
         hedge_funding_usd=hedge_funding_usd,
+        hodl_usd=hodl_profit_usd,
         kind="estimate",
         verified=False,
         missing=missing,
