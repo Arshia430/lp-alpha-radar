@@ -28,12 +28,15 @@ from app.core.replay import run_replay
 from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go, max_allowed_usd
 from app.core.v3_math import V3PositionInputs
 from app.positions_live import enrich_position
+from app.privacy import install_privacy_logging, private_headers
 
 logging.basicConfig(level=logging.INFO)
+install_privacy_logging()
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _bg_task: asyncio.Task[None] | None = None
+_alert_task: asyncio.Task[None] | None = None
 
 
 async def _refresh_loop() -> None:
@@ -45,14 +48,24 @@ async def _refresh_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _bg_task
+    global _bg_task, _alert_task
     database.init_db()
+    from app.alerts import restore_positions_if_empty, start_alert_loop
+
+    restore_positions_if_empty()
     _bg_task = asyncio.create_task(_refresh_loop())
+    _alert_task = start_alert_loop()
     yield
     if _bg_task:
         _bg_task.cancel()
         try:
             await _bg_task
+        except asyncio.CancelledError:
+            pass
+    if _alert_task:
+        _alert_task.cancel()
+        try:
+            await _alert_task
         except asyncio.CancelledError:
             pass
     await close_client()
@@ -129,6 +142,7 @@ class PositionBody(BaseModel):
     leverage: float = ISOLATED_LEVERAGE
     entry_price: float = 0.0
     portfolio_total_usd: float = 100_000.0
+    pool_address: str = ""
 
 
 @app.get("/api/health")
@@ -343,8 +357,12 @@ async def api_positions_create(body: PositionBody) -> dict[str, Any]:
         leverage=body.leverage,
         entry_price=body.entry_price,
         portfolio_total_usd=body.portfolio_total_usd,
+        pool_address=body.pool_address or str(getattr(body, "pool_address", "") or ""),
     )
     pid = database.insert_position(row)
+    from app.alerts import snapshot_positions
+
+    snapshot_positions()
     return {"id": pid, "ok": True}
 
 
@@ -356,6 +374,9 @@ async def api_positions_update(position_id: int, body: PositionUpdateBody) -> di
     ok = database.update_position(position_id, payload)
     if not ok:
         raise HTTPException(status_code=404, detail="Position not found")
+    from app.alerts import snapshot_positions
+
+    snapshot_positions()
     return {"ok": True, "id": position_id}
 
 
@@ -364,7 +385,227 @@ async def api_positions_delete(position_id: int) -> dict[str, Any]:
     ok = database.delete_position(position_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Position not found")
+    from app.alerts import snapshot_positions
+
+    snapshot_positions()
     return {"ok": True}
+
+
+class PlanBody(BaseModel):
+    pool: dict[str, Any] = Field(default_factory=dict)
+    capital_usd: float = 1000.0
+    p_now: float | None = None
+
+
+class RangeCompareBody(BaseModel):
+    pool: dict[str, Any] = Field(default_factory=dict)
+    capital_usd: float = 1000.0
+    p_now: float | None = None
+    suggestions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class HedgeReplayBody(BaseModel):
+    chain: str
+    token0_address: str
+    token1_address: str
+    p_lower: float
+    p_upper: float
+    capital_usd: float = 1000.0
+    fee_apr: float = 0.0
+    reward_apr: float = 0.0
+    days: int = 30
+    venue: str = "hyperliquid"
+    ticker: str = "ETH"
+    leverage: float = ISOLATED_LEVERAGE
+    volatile_is_token0: bool = True
+    apr_already_concentrated: bool = False
+
+
+class RebalanceBody(BaseModel):
+    p_now: float
+    p_lower: float
+    p_upper: float
+    capital_usd: float
+    fee_apr: float = 0.0
+    chain: str = "base"
+    new_lower: float | None = None
+    new_upper: float | None = None
+    fee_tier: float | None = None
+    apr_already_concentrated: bool = False
+
+
+class WalletImportBody(BaseModel):
+    address: str
+    chains: list[int] = Field(default_factory=list)
+
+
+def _pool_spot(pool: dict[str, Any], fallback: float | None = None) -> float:
+    if fallback and fallback > 0:
+        return float(fallback)
+    if pool.get("pair_type") == "volatile_volatile" and (pool.get("hedge") or {}).get("mark_px"):
+        return float(pool["hedge"]["mark_px"])
+    if float(pool.get("token0_price_usd") or 0) > 0:
+        return float(pool["token0_price_usd"])
+    if float((pool.get("hedge") or {}).get("mark_px") or 0) > 0:
+        return float(pool["hedge"]["mark_px"])
+    return 1.0
+
+
+@app.post("/api/plan")
+async def api_plan(body: PlanBody) -> dict[str, Any]:
+    from app.core.calculator import concentrated_il_pct, simulate_range
+    from app.core.profit import estimate_plan_profit
+    from app.core.ranges import load_price_history, suggest_ranges
+
+    pool = body.pool or {}
+    capital = float(body.capital_usd or 0)
+    if capital <= 0:
+        raise HTTPException(status_code=400, detail="Enter an amount greater than 0")
+    p_now = _pool_spot(pool, body.p_now)
+    token0 = str(pool.get("token0_address") or "")
+    token1 = str(pool.get("token1_address") or "")
+    history, hist_err = (None, "token addresses missing")
+    if token0 and token1:
+        history, hist_err = await load_price_history(str(pool.get("chain") or ""), token0, token1, 30)
+    daily = [px0 / px1 for _, px0, px1 in (history or []) if px0 > 0 and px1 > 0]
+    quoted_lo = quoted_hi = None
+    if pool.get("apr_band_min_pct") is not None and pool.get("apr_band_max_pct") is not None:
+        quoted_lo = p_now * (1.0 + float(pool["apr_band_min_pct"]) / 100.0)
+        quoted_hi = p_now * (1.0 + float(pool["apr_band_max_pct"]) / 100.0)
+    suggestion = suggest_ranges(
+        p_now=p_now,
+        daily_prices=daily,
+        quoted_lower=quoted_lo,
+        quoted_upper=quoted_hi,
+    )
+    rec = suggestion["recommended"]
+    apr = float(pool.get("net_apr") or pool.get("total_real_apr") or pool.get("fee_apr") or 0)
+    reward = float(pool.get("reward_apr") or 0) if pool.get("yield_route") == "gauge" else 0.0
+    fee_apr = float(pool.get("real_fee_apr") or pool.get("fee_apr") or apr)
+    sim = simulate_range(
+        capital,
+        apr,
+        p_now,
+        float(rec["p_lower"]),
+        float(rec["p_upper"]),
+        apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
+        quoted_lower=quoted_lo,
+        quoted_upper=quoted_hi,
+    )
+    il_usd = capital * concentrated_il_pct(p_now, p_now * 0.9, float(rec["p_lower"]), float(rec["p_upper"]))
+    profit = estimate_plan_profit(
+        capital_usd=capital,
+        daily_yield_usd=float(sim["daily_yield_usd"]),
+        days=30,
+        il_usd=il_usd,
+        reward_daily_usd=(capital * (reward / 100.0) / 365.0) if reward else 0.0,
+    )
+    return {
+        "p_now": p_now,
+        "capital_usd": capital,
+        "recommended": rec,
+        "suggestions": suggestion["suggestions"],
+        "realized_vol_pct": suggestion["realized_vol_pct"],
+        "vol_source": suggestion["vol_source"],
+        "history_error": hist_err,
+        "simulation": sim,
+        "profit": profit,
+        "kind": "estimate",
+        "verified": False,
+    }
+
+
+@app.post("/api/ranges/compare")
+async def api_range_compare(body: RangeCompareBody) -> dict[str, Any]:
+    from app.core.ranges import compare_range_history, load_price_history, suggest_ranges
+
+    pool = body.pool or {}
+    p_now = _pool_spot(pool, body.p_now)
+    suggestions = body.suggestions
+    if not suggestions:
+        token0 = str(pool.get("token0_address") or "")
+        token1 = str(pool.get("token1_address") or "")
+        history, _ = await load_price_history(str(pool.get("chain") or ""), token0, token1, 30)
+        daily = [px0 / px1 for _, px0, px1 in (history or []) if px0 > 0 and px1 > 0]
+        suggestions = suggest_ranges(p_now=p_now, daily_prices=daily)["suggestions"]
+    return await compare_range_history(
+        chain=str(pool.get("chain") or ""),
+        pool_address=str(pool.get("pool_address") or ""),
+        p_now=p_now,
+        capital_usd=float(body.capital_usd or 1000),
+        fee_apr=float(pool.get("real_fee_apr") or pool.get("fee_apr") or 0),
+        reward_apr=float(pool.get("reward_apr") or 0),
+        token0=str(pool.get("token0_address") or ""),
+        token1=str(pool.get("token1_address") or ""),
+        suggestions=suggestions,
+        pool_meta=pool,
+        apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
+    )
+
+
+@app.post("/api/replay/hedge")
+async def api_hedge_replay(body: HedgeReplayBody) -> dict[str, Any]:
+    from app.core.hedge_replay import replay_lp_with_hedge
+
+    return await replay_lp_with_hedge(
+        chain=body.chain,
+        token0=body.token0_address,
+        token1=body.token1_address,
+        p_lower=body.p_lower,
+        p_upper=body.p_upper,
+        capital_usd=body.capital_usd,
+        fee_apr=body.fee_apr,
+        reward_apr=body.reward_apr,
+        days=body.days,
+        venue=body.venue,
+        ticker=body.ticker,
+        leverage=body.leverage,
+        volatile_is_token0=body.volatile_is_token0,
+        apr_already_concentrated=body.apr_already_concentrated,
+    )
+
+
+@app.post("/api/rebalance/advice")
+async def api_rebalance_advice(body: RebalanceBody) -> dict[str, Any]:
+    from app.core.rebalance import advise_rebalance
+
+    new_lower = body.new_lower if body.new_lower else body.p_now * 0.95
+    new_upper = body.new_upper if body.new_upper else body.p_now * 1.05
+    return advise_rebalance(
+        p_now=body.p_now,
+        p_lower=body.p_lower,
+        p_upper=body.p_upper,
+        capital_usd=body.capital_usd,
+        fee_apr=body.fee_apr,
+        chain=body.chain,
+        new_lower=new_lower,
+        new_upper=new_upper,
+        fee_tier=body.fee_tier,
+        apr_already_concentrated=body.apr_already_concentrated,
+    )
+
+
+@app.post("/api/wallet/import")
+async def api_wallet_import(body: WalletImportBody) -> dict[str, Any]:
+    from fastapi.responses import JSONResponse
+    from app.wallet import import_wallet
+
+    result = await import_wallet(body.address, body.chains or None)
+    return JSONResponse(result, headers=private_headers())
+
+
+@app.get("/api/alerts/status")
+async def api_alert_status() -> dict[str, Any]:
+    from app.alerts import ntfy_config
+
+    return ntfy_config()
+
+
+@app.post("/api/alerts/check")
+async def api_alert_check() -> dict[str, Any]:
+    from app.alerts import evaluate_once
+
+    return await evaluate_once(send=False)
 
 
 if STATIC_DIR.exists():

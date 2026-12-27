@@ -1,0 +1,126 @@
+"""Daily-price LP replay used when VFAT cannot finish a window.
+
+Results from this module are estimates. They are never labeled as verified
+historical VFAT swap replays.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from app.core.calculator import concentration_multiplier
+from app.core.v3_math import amount0_at_price, amount1_at_price, liquidity_from_value
+
+
+def _stdev(values: list[float]) -> float:
+    if len(values) < 2:
+        return 0.0
+    mean = sum(values) / len(values)
+    var = sum((x - mean) ** 2 for x in values) / (len(values) - 1)
+    return math.sqrt(max(0.0, var))
+
+
+def realized_vol_pct(prices: list[float]) -> float | None:
+    rets: list[float] = []
+    for a, b in zip(prices, prices[1:]):
+        if a > 0 and b > 0:
+            rets.append(math.log(b / a))
+    if len(rets) < 3:
+        return None
+    return _stdev(rets) * math.sqrt(365.0) * 100.0
+
+
+def replay_daily_range(
+    prices: list[tuple[str, float, float]],
+    *,
+    p_lower: float,
+    p_upper: float,
+    capital_usd: float,
+    fee_apr: float,
+    reward_apr: float = 0.0,
+    apr_already_concentrated: bool = False,
+) -> dict[str, Any]:
+    """Walk daily USD marks and estimate LP fees, IL, and HODL."""
+    if len(prices) < 3 or p_lower <= 0 or p_upper <= p_lower or capital_usd <= 0:
+        return {
+            "status": "failed",
+            "verified": False,
+            "kind": "estimate",
+            "reason": "Need at least 3 daily prices and a valid range",
+        }
+    ts0, px0_0, px1_0 = prices[0]
+    if px0_0 <= 0 or px1_0 <= 0:
+        return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Bad start prices"}
+    p0 = px0_0 / px1_0
+    liquidity = liquidity_from_value(capital_usd / px1_0, p0, p_lower, p_upper)
+    if liquidity <= 0:
+        return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Could not size LP"}
+    x0 = amount0_at_price(liquidity, p0, p_lower, p_upper)
+    y0 = amount1_at_price(liquidity, p0, p_lower, p_upper)
+    in_range_days = 0
+    series: list[dict[str, Any]] = []
+    last_lp = capital_usd
+    last_hodl = capital_usd
+    for ts, px0, px1 in prices:
+        if px0 <= 0 or px1 <= 0:
+            return {
+                "status": "failed",
+                "verified": False,
+                "kind": "estimate",
+                "reason": "Non-positive daily mark",
+            }
+        price = px0 / px1
+        x = amount0_at_price(liquidity, price, p_lower, p_upper)
+        y = amount1_at_price(liquidity, price, p_lower, p_upper)
+        lp = x * px0 + y * px1
+        hodl = x0 * px0 + y0 * px1
+        in_range = p_lower <= price <= p_upper
+        if in_range:
+            in_range_days += 1
+        last_lp = lp
+        last_hodl = hodl
+        series.append(
+            {
+                "t": ts,
+                "price": price,
+                "lp_usd": lp,
+                "hodl_usd": hodl,
+                "in_range": in_range,
+            }
+        )
+    days = max(1, len(prices) - 1)
+    time_in_range = in_range_days / len(prices) * 100.0
+    conc = 1.0 if apr_already_concentrated else concentration_multiplier(p_lower, p_upper, p0)
+    fee_usd = capital_usd * (fee_apr / 100.0) * conc * (time_in_range / 100.0) * days / 365.0
+    reward_usd = capital_usd * (reward_apr / 100.0) * (time_in_range / 100.0) * days / 365.0
+    ending = last_lp + fee_usd + reward_usd
+    hodl_end = last_hodl
+    peak = capital_usd
+    worst = 0.0
+    for row in series:
+        peak = max(peak, float(row["lp_usd"]))
+        if peak > 0:
+            worst = max(worst, (peak - float(row["lp_usd"])) / peak)
+    return {
+        "status": "unverified",
+        "verified": False,
+        "kind": "estimate",
+        "reason": "Daily USD marks and quoted APR; not a VFAT swap-level replay",
+        "days": days,
+        "deposit_usd": capital_usd,
+        "ending_value_usd": round(ending, 2),
+        "principal_end_usd": round(last_lp, 2),
+        "hodl_end_usd": round(hodl_end, 2),
+        "fees_usd": round(fee_usd, 2),
+        "emissions_usd": round(reward_usd, 2),
+        "pnl_usd": round(ending - capital_usd, 2),
+        "pnl_vs_hodl_usd": round(ending - hodl_end, 2),
+        "price_change_usd": round(last_lp - capital_usd, 2),
+        "time_in_range_pct": round(time_in_range, 2),
+        "drawdown_pct": round(worst * 100.0, 2),
+        "fee_method": "daily_apr_estimate",
+        "series": series,
+        "start_price": p0,
+        "end_price": prices[-1][1] / prices[-1][2],
+    }

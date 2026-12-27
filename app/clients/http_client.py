@@ -11,6 +11,12 @@ import httpx
 
 logger = logging.getLogger("lp_alpha.http")
 
+
+def _safe_url(url: str) -> str:
+    from app.privacy import redact_text
+
+    return redact_text(url)
+
 _client: httpx.AsyncClient | None = None
 _lock = asyncio.Lock()
 
@@ -69,14 +75,14 @@ async def safe_get_json_detail(
             r.raise_for_status()
             return r.json(), None
         except httpx.HTTPStatusError as exc:
-            last_msg = f"HTTP {exc.response.status_code} for {url}"
+            last_msg = f"HTTP {exc.response.status_code} for {_safe_url(url)}"
             if exc.response.status_code == 429 and attempt + 1 < retries:
                 await asyncio.sleep(backoff_s * (2**attempt))
                 continue
             logger.warning(last_msg)
             return None, last_msg
         except Exception as exc:
-            last_msg = f"{type(exc).__name__}: {exc} ({url})"
+            last_msg = f"{type(exc).__name__}: {_safe_url(str(exc))} ({_safe_url(url)})"
             if attempt + 1 < retries:
                 await asyncio.sleep(backoff_s * (2**attempt))
                 continue
@@ -97,10 +103,10 @@ async def safe_post_json_detail(url: str, body: dict[str, Any]) -> tuple[Any | N
         r.raise_for_status()
         return r.json(), None
     except httpx.HTTPStatusError as exc:
-        msg = f"HTTP {exc.response.status_code} for POST {url}"
+        msg = f"HTTP {exc.response.status_code} for POST {_safe_url(url)}"
         logger.warning(msg)
         return None, msg
     except Exception as exc:
-        msg = f"{type(exc).__name__}: {exc} (POST {url})"
+        msg = f"{type(exc).__name__}: {_safe_url(str(exc))} (POST {_safe_url(url)})"
         logger.warning(msg)
         return None, msg

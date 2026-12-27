@@ -3,5 +3,7 @@ __pycache__/
 *.pyc
 .env
 data/*.db
+data/alert_state.json
+data/positions_snapshot.json
 .pytest_cache/
 .DS_Store

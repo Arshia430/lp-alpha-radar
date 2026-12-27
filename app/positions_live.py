@@ -52,8 +52,14 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     status = v3_math.range_status(p_now, inputs.p_a, inputs.p_b)
     funding = float(hedge.get("funding_apr") or 0)
     alerts: list[str] = []
+    nearest = min(
+        abs(p_now - inputs.p_a) / p_now * 100 if p_now else 0,
+        abs(inputs.p_b - p_now) / p_now * 100 if p_now else 0,
+    )
     if status == "OUT OF RANGE":
         alerts.append("OUT OF RANGE — rebalance LP or hedge")
+    elif status.startswith("NEAR") or nearest <= 1.5:
+        alerts.append(f"NEAR RANGE BOUND — {nearest:.2f}% from the closest edge")
     if snap.delta_drift_pct > DELTA_DRIFT_ALERT:
         alerts.append(f"Delta drift {snap.delta_drift_pct:.1f}% > {DELTA_DRIFT_ALERT}%")
     if funding < FUNDING_WARN_APR:

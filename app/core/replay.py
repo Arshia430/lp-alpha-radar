@@ -186,7 +186,7 @@ def max_drawdown_pct(series: list[tuple[str, float]], start_value: float = 1000.
     return worst * 100.0
 
 
-async def _llama_daily_prices(
+async def llama_daily_prices(
     chain: str,
     token0: str,
     token1: str,
@@ -248,7 +248,7 @@ async def _fetch_backtest(
         "tickSpacesBelow": n,
         "tickSpacesAbove": n,
         "rollingWindowDays": 2 if days == 7 else 7,
-        "rollingStepDays": 1 if days == 7 else 3,
+        "rollingStepDays": 1 if days == 7 else (3 if days == 30 else 7),
     }
     url = "https://api.vfat.io/v4/strategy-backtest?" + urlencode(args)
     try:
@@ -309,8 +309,8 @@ async def run_replay(
     pool_meta: dict[str, Any] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    if days not in (7, 30):
-        return {"status": "failed", "verified": False, "reason": "days must be 7 or 30"}
+    if days not in (7, 30, 90):
+        return {"status": "failed", "verified": False, "reason": "days must be 7, 30, or 90"}
     if not is_valid_evm_address(pool_address):
         return {"status": "failed", "verified": False, "reason": "pool address required"}
     chain_id = None
@@ -375,7 +375,7 @@ async def run_replay(
                 t0 = pool_meta.get("token0_address")
             if not t1 and pool_meta:
                 t1 = pool_meta.get("token1_address")
-            prices, price_err = await _llama_daily_prices(chain, str(t0 or ""), str(t1 or ""), days, end)
+            prices, price_err = await llama_daily_prices(chain, str(t0 or ""), str(t1 or ""), days, end)
             if prices:
                 series = principal_series(payload, prices)
                 dd = max_drawdown_pct(series) if series else None
@@ -391,6 +391,10 @@ async def run_replay(
         if result.get("status") != "failed":
             _CACHE[key] = (_now().timestamp() + _CACHE_TTL_S, dict(result))
         return result
+
+
+# Back-compat alias used by older call sites.
+_llama_daily_prices = llama_daily_prices
 
 
 def cache_size() -> int:

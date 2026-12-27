@@ -1,976 +1,125 @@
 <!DOCTYPE html>
-<html lang="en" dir="ltr" class="dark">
+<html lang="en" dir="ltr">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="referrer" content="no-referrer" />
   <link rel="manifest" href="/manifest.json" />
-  <title>lp-alpha-radar</title>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          colors: {
-            panel: '#0f1419',
-            border: '#1e293b',
-            accent: '#22d3ee',
-          }
-        }
-      }
-    };
-  </script>
-  <style>
-    body { background: #070b10; color: #e2e8f0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-    .tab-active { border-bottom: 2px solid #22d3ee; color: #22d3ee; }
-    table th { position: sticky; top: 0; background: #0f1419; z-index: 1; }
-    .rtl { direction: rtl; }
-  </style>
+  <link rel="stylesheet" href="/static/app.css" />
+  <title>LP Alpha Radar</title>
 </head>
-<body class="min-h-screen pb-16">
-  <div id="wakeBanner" class="hidden bg-amber-950/80 border-b border-amber-700 text-amber-200 text-center text-[11px] py-2 px-3"></div>
-  <div id="toast" class="hidden fixed bottom-4 right-4 z-[60] px-4 py-2 rounded border text-xs shadow-lg max-w-[90vw]"></div>
-  <header class="border-b border-border bg-panel px-3 sm:px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-    <div>
-      <h1 class="text-base sm:text-lg text-accent font-bold tracking-tight">lp-alpha-radar</h1>
-      <p class="text-slate-500 text-[10px]">Quant DeFi terminal — in-dashboard alerts only</p>
-    </div>
-    <div class="flex flex-wrap items-center gap-2 text-[10px]">
-      <div id="sourceBadges" class="flex flex-wrap gap-1"></div>
-      <span id="refreshCountdown" class="text-slate-500">Next refresh: —</span>
-      <button id="btnForceRefresh" class="border border-cyan-800 px-2 py-1 rounded text-cyan-300 touch-manipulation">Force Refresh</button>
-      <button id="rtlToggle" class="border border-border px-2 py-1 rounded text-slate-400">RTL</button>
-      <div id="health" class="text-slate-500">…</div>
+<body>
+  <div id="wakeBanner" class="banner hidden"></div>
+  <div id="toast" class="toast hidden"></div>
+  <header class="top">
+    <div class="brand">LP Alpha Radar</div>
+    <div class="sub">Pick a pool, enter an amount, and see the range and profit. Read-only.</div>
+    <div class="row" style="margin-top:8px">
+      <span id="health" class="muted">…</span>
+      <span id="refreshCountdown" class="muted"></span>
+      <button id="btnForceRefresh" class="btn" type="button">Refresh pools</button>
     </div>
   </header>
 
-  <nav class="flex flex-wrap gap-2 sm:gap-4 px-3 sm:px-4 border-b border-border bg-panel text-xs sm:text-sm">
-    <button data-tab="scanner" class="tab-btn py-2 tab-active">Hidden Alpha Scanner</button>
-    <button data-tab="calculator" class="tab-btn py-2 text-slate-400">Hedge &amp; Go/No-Go</button>
-    <button data-tab="positions" class="tab-btn py-2 text-slate-400">Active Positions Monitor</button>
-    <a href="/airdrop" class="py-2 text-slate-400">Airdrop</a>
+  <nav class="nav">
+    <button data-tab="pools" class="on" type="button">Pools</button>
+    <button data-tab="plan" type="button">Plan</button>
+    <button data-tab="positions" type="button">Positions</button>
+    <button data-tab="wallet" type="button">Wallet</button>
   </nav>
 
-  <main class="p-4 max-w-[1600px] mx-auto">
-    <!-- Tab 1 -->
-    <section id="tab-scanner" class="tab-panel">
-      <div class="flex flex-wrap gap-3 mb-3 items-end">
-        <label class="flex flex-col gap-1">
-          <span class="text-slate-500">Chain</span>
-          <select id="chainFilter" class="bg-panel border border-border rounded px-2 py-1">
-            <option value="all">All</option>
-          </select>
-        </label>
-        <div class="flex flex-wrap gap-1 w-full" id="categoryPills">
-          <button type="button" data-cat="all" class="cat-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">All</button>
-          <button type="button" data-cat="CLMM / DEX" class="cat-pill px-2 py-1 rounded border border-border">CLMM / DEX</button>
-          <button type="button" data-cat="Yield & Vaults" class="cat-pill px-2 py-1 rounded border border-border">Yield & Vaults</button>
-          <button type="button" data-cat="Lending & Stables" class="cat-pill px-2 py-1 rounded border border-border">Lending & Stables</button>
+  <main class="wrap">
+    <section id="tab-pools">
+      <div class="card">
+        <input id="searchBox" placeholder="Search pair or DEX" />
+        <div class="row" style="margin-top:10px">
+          <select id="chainFilter" class="grow"><option value="all">All chains</option></select>
+          <button type="button" class="pill on" data-preset="best">Best now</button>
+          <button type="button" class="pill" data-preset="all">All</button>
         </div>
-        <div class="flex flex-wrap gap-1 w-full" id="filterPills">
-          <button type="button" data-preset="best" class="preset-pill px-2 py-1 rounded border border-cyan-800 text-cyan-300">Best now</button>
-          <button type="button" data-preset="all" class="preset-pill px-2 py-1 rounded border border-border">All</button>
-          <button type="button" data-preset="watch" class="preset-pill px-2 py-1 rounded border border-border">★ Watchlist</button>
-          <button type="button" data-preset="gems" class="preset-pill px-2 py-1 rounded border border-border">Money Makers</button>
-          <button type="button" data-preset="diverse" class="preset-pill px-2 py-1 rounded border border-border">Diverse (Top 3/Chain)</button>
-          <button type="button" data-preset="vfat" class="preset-pill px-2 py-1 rounded border border-border">vfat</button>
-          <button type="button" data-preset="hedge" class="preset-pill px-2 py-1 rounded border border-border">Lighter/HL Hedgeable</button>
-          <button type="button" data-preset="nofreeze" class="preset-pill px-2 py-1 rounded border border-border">Zero Freeze Risk</button>
-          <button type="button" id="btnResetFilters" class="px-2 py-1 rounded border border-slate-600 text-slate-400">Reset Filters</button>
-        </div>
-        <label class="flex items-center gap-2"><input type="checkbox" id="fHideTraps" /> Hide Traps</label>
-        <label class="flex items-center gap-2"><input type="checkbox" id="fQualityOnly" /> Quality only</label>
-        <input id="searchBox" placeholder="Search pair / DEX" class="bg-panel border border-border rounded px-2 py-1 flex-1 min-w-[160px]" />
-        <button id="btnRefresh" class="bg-cyan-900/40 border border-cyan-700 px-3 py-1 rounded hover:bg-cyan-800/50">Refresh scan</button>
+        <details>
+          <summary>More filters</summary>
+          <div class="row" style="margin-top:8px">
+            <button type="button" class="pill" data-preset="hedge">Hedgeable</button>
+            <button type="button" class="pill" data-preset="vfat">VFAT</button>
+            <button type="button" class="pill" data-preset="watch">Watchlist</button>
+            <label class="muted"><input type="checkbox" id="fHideTraps" /> Hide traps</label>
+            <label class="muted"><input type="checkbox" id="fQualityOnly" /> Quality only</label>
+          </div>
+        </details>
+        <div id="scanStatus" class="muted" style="margin-top:8px"></div>
       </div>
-      <div id="scanStatus" class="text-slate-500 mb-2"></div>
-      <div id="mobilePoolCards" class="md:hidden space-y-2 max-h-[70vh] overflow-auto"></div>
-      <div class="hidden md:block overflow-auto max-h-[70vh] border border-border rounded">
-        <table class="w-full text-left" id="poolTable">
-          <thead>
-            <tr class="text-slate-400 border-b border-border">
-              <th class="p-2 cursor-pointer" data-sort="alpha_score">Alpha</th>
-              <th class="p-2">Pair / DEX</th>
-              <th class="p-2">Chain</th>
-              <th class="p-2 cursor-pointer" data-sort="tvl_usd">TVL</th>
-              <th class="p-2">Vol / Vol·TVL</th>
-              <th class="p-2 cursor-pointer" data-sort="est_fee_usd_day">Fee $/day</th>
-              <th class="p-2 cursor-pointer" data-sort="fee_apr">Fee APR</th>
-              <th class="p-2 cursor-pointer" data-sort="fee_reward_apr">Route APR</th>
-              <th class="p-2 cursor-pointer" data-sort="net_apr">Net APR</th>
-              <th class="p-2">Hedge / Funding</th>
-              <th class="p-2">Pool</th>
-              <th class="p-2 hidden md:table-cell">Links</th>
-              <th class="p-2">Risk</th>
-              <th class="p-2"></th>
-            </tr>
-          </thead>
+      <div id="poolCards"></div>
+      <div class="desk-table card hidden" id="deskWrap">
+        <table>
+          <thead><tr><th>Pool</th><th>Chain</th><th>Net APR</th><th>TVL</th><th></th></tr></thead>
           <tbody id="poolBody"></tbody>
         </table>
       </div>
+      <p class="muted"><a href="/airdrop" style="color:#67e8f9">Airdrop radar</a></p>
     </section>
 
-    <!-- Tab 2 -->
-    <section id="tab-calculator" class="tab-panel hidden">
-      <div id="portfolioBar" class="mb-3 flex flex-wrap gap-2 items-end text-[10px] border border-border rounded p-2">
-        <label>Total Capital $<input id="pfTotal" type="number" class="bg-panel border border-border rounded px-1 w-24" value="100000" /></label>
-        <label>Deployed $<input id="pfDeployed" type="number" class="bg-panel border border-border rounded px-1 w-24" value="0" /></label>
-        <span id="pfPositions" class="text-slate-400">Active positions: —</span>
-        <span id="pfFree" class="text-slate-400"></span>
-      </div>
-      <div id="goBanner" class="hidden mb-4 p-4 rounded border text-center text-xl font-bold"></div>
-      <div id="simBox" class="hidden mb-3 border border-border rounded p-3 text-[11px] space-y-1"></div>
-      <div id="replayBox" class="hidden mb-3 border border-border rounded p-3 text-[11px] space-y-1"></div>
-      <div class="grid md:grid-cols-2 gap-4 mb-4">
-        <div class="border border-border rounded p-3 space-y-2" id="calcMeta">
-          <p class="text-slate-500">Select a pool from Tab 1</p>
+    <section id="tab-plan" class="hidden">
+      <div id="planEmpty" class="card">Choose a pool first. Then enter how much you want to put in.</div>
+      <div id="planBody" class="hidden">
+        <div class="card">
+          <div id="planPool"></div>
+          <label class="muted">Amount USD</label>
+          <input id="planAmount" type="number" inputmode="decimal" value="1000" />
+          <button id="btnPlan" class="btn primary" type="button" style="width:100%;margin-top:10px">Show recommended range</button>
         </div>
-        <div class="border border-border rounded p-3 space-y-2">
-          <label class="block">Mode
-            <select id="calcMode" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1">
-              <option value="volatile_stable">volatile_stable</option>
-              <option value="volatile_volatile">volatile_volatile</option>
-            </select>
-          </label>
-          <label class="block">Exempt token
-            <select id="calcExempt" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1">
-              <option value="none">none</option>
-              <option value="token0">token0</option>
-              <option value="token1">token1</option>
-            </select>
-          </label>
-          <label class="block">Spot price <input id="calcSpot" type="number" step="any" value="1" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <label class="block">LP capital USD <input id="calcLp" type="number" value="10000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <label class="block">P_a (lower) <input id="calcPa" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <label class="block">P_b (upper) <input id="calcPb" type="number" step="any" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <div class="flex flex-wrap gap-1 text-[10px]">
-            <button type="button" class="range-preset border border-border px-2 py-1 rounded" data-band="0.02">Tight ±2%</button>
-            <button type="button" class="range-preset border border-border px-2 py-1 rounded" data-band="0.05">Standard ±5%</button>
-            <button type="button" class="range-preset border border-border px-2 py-1 rounded" data-band="0.12">Wide ±12%</button>
+        <div id="planResult"></div>
+        <details class="card">
+          <summary>Advanced hedge and Go/No-Go</summary>
+          <div class="row">
+            <label class="grow">Lower <input id="calcPa" type="number" step="any" /></label>
+            <label class="grow">Upper <input id="calcPb" type="number" step="any" /></label>
           </div>
-          <label class="block">Portfolio total <input id="calcPort" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <label class="block">Free cash <input id="calcFree" type="number" value="100000" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <label class="block">Open positions <input id="calcOpen" type="number" value="0" class="w-full bg-panel border border-border rounded px-2 py-1 mt-1" /></label>
-          <button id="btnCalc" class="w-full mt-2 bg-cyan-900/40 border border-cyan-700 py-2 rounded">Run simulation + Go/No-Go</button>
-          <button id="btnSave" class="w-full mt-2 bg-emerald-900/30 border border-emerald-700 py-2 rounded">Save to Active Monitor</button>
-        </div>
-      </div>
-      <div id="calcMetrics" class="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4"></div>
-      <div id="calcWarnings" class="mb-2 text-amber-400"></div>
-      <div class="overflow-auto border border-border rounded">
-        <table class="w-full">
-          <thead><tr class="text-slate-400 border-b border-border">
-            <th class="p-2">Step</th><th class="p-2">Price</th><th class="p-2">Target short</th><th class="p-2">Δ units</th><th class="p-2">Action</th>
-          </tr></thead>
-          <tbody id="ladderBody"></tbody>
-        </table>
+          <input id="calcSpot" type="hidden" />
+          <input id="calcLp" type="hidden" />
+          <select id="calcMode"><option value="volatile_stable">volatile / stable</option><option value="volatile_volatile">volatile / volatile</option></select>
+          <select id="calcExempt"><option value="none">no exempt token</option><option value="token0">exempt token0</option><option value="token1">exempt token1</option></select>
+          <input id="calcPort" type="number" value="100000" />
+          <input id="calcFree" type="number" value="100000" />
+          <input id="calcOpen" type="number" value="0" />
+          <button id="btnCalc" class="btn" type="button">Run hedge check</button>
+          <button id="btnSave" class="btn good" type="button">Save to positions</button>
+          <div id="goBanner" class="muted" style="margin-top:8px"></div>
+          <div id="calcMetrics"></div>
+          <div id="calcWarnings" class="muted"></div>
+        </details>
       </div>
     </section>
 
-    <!-- Tab 3 -->
-    <section id="tab-positions" class="tab-panel hidden">
-      <div class="flex flex-wrap justify-between gap-2 mb-3 items-center">
-        <span id="posStatus" class="text-slate-500"></span>
-        <div class="flex flex-wrap gap-2">
-          <button id="btnExport" class="border border-border px-3 py-2 rounded touch-manipulation">Export JSON</button>
-          <button id="btnImport" class="border border-border px-3 py-2 rounded touch-manipulation">Import JSON</button>
-          <input type="file" id="importFile" accept=".json" class="hidden" />
-          <button id="btnPosRefresh" class="border border-cyan-800 px-3 py-2 rounded touch-manipulation">Refresh live</button>
-        </div>
+    <section id="tab-positions" class="hidden">
+      <div class="card row">
+        <span id="posStatus" class="muted grow"></span>
+        <button id="btnPosRefresh" class="btn" type="button">Refresh</button>
+        <button id="btnExport" class="btn" type="button">Export</button>
+        <button id="btnImport" class="btn" type="button">Import</button>
+        <input type="file" id="importFile" accept=".json" class="hidden" />
       </div>
-      <div id="posCards" class="grid gap-3 md:grid-cols-2"></div>
+      <div id="alertStatus" class="card muted"></div>
+      <div id="posCards"></div>
+    </section>
+
+    <section id="tab-wallet" class="hidden">
+      <div class="card">
+        <b>Read-only wallet import</b>
+        <p class="muted">Enter a public address only. Never paste a private key. This app does not sign or send transactions.</p>
+        <input id="walletAddr" placeholder="0x…" autocomplete="off" spellcheck="false" autocapitalize="off" />
+        <button id="btnWallet" class="btn primary" type="button" style="width:100%;margin-top:10px">Import positions</button>
+        <details>
+          <summary>Who receives this address</summary>
+          <p class="muted">VFAT receives the public address to list LP positions and any Sickle performance. Public RPC providers receive the address to look for recently closed NFTs. DefiLlama receives token contracts for USD prices. This server does not store the address or show one visitor’s import to another visitor. Providers may retain request logs.</p>
+        </details>
+      </div>
+      <div id="walletResult"></div>
     </section>
   </main>
-
-  <div id="contractModal" class="hidden fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-2">
-    <div class="bg-panel border border-border rounded w-full max-w-lg max-h-[90vh] overflow-y-auto p-4">
-      <div class="flex justify-between mb-3">
-        <h2 class="text-accent font-bold">Contract Inspector</h2>
-        <button id="modalClose" class="text-slate-400 px-2 text-lg">×</button>
-      </div>
-      <div id="modalBody" class="space-y-2 text-[11px]"></div>
-    </div>
-  </div>
-
-<script>
-let pools = [];
-let selectedPool = null;
-let sortKey = 'alpha_score';
-let sortAsc = false;
-let scanMeta = {};
-let activePreset = 'best';
-let activeCategory = 'all';
-const LS_POS_KEY = 'lp-alpha-radar-positions-v2';
-const LS_WATCH = 'lp-alpha-radar-watch';
-const LS_PF = 'lp-alpha-radar-portfolio';
-
-function watchSet() {
-  try { return new Set(JSON.parse(localStorage.getItem(LS_WATCH) || '[]')); }
-  catch { return new Set(); }
-}
-function toggleWatch(id) {
-  const s = watchSet();
-  if (s.has(id)) s.delete(id); else s.add(id);
-  localStorage.setItem(LS_WATCH, JSON.stringify([...s]));
-  renderPools();
-}
-function poolKey(p) { return p.pool_id || `${p.chain}:${p.pool_address || p.name}`; }
-
-const $ = (id) => document.getElementById(id);
-
-function truncAddr(a, verified=false) {
-  if (!verified || !a || a.length < 12) return verified ? (a || '—') : '—';
-  return a.slice(0,6) + '...' + a.slice(-4);
-}
-
-function verifiedBadge(p) {
-  return p.contract_verified ? ' <span class="text-emerald-400">Verified ✓</span>' : '';
-}
-
-function poolLinkRow(p) {
-  const parts = [];
-  if (p.vfat_url) parts.push(linkBtn(p.vfat_url, 'vfat ↗'));
-  if (p.dexscreener_url) parts.push(linkBtn(p.dexscreener_url, 'DexScreener'));
-  if (p.geckoterminal_url && p.geckoterminal_verified) parts.push(linkBtn(p.geckoterminal_url, 'Gecko'));
-  if (p.explorer_url) parts.push(linkBtn(p.explorer_url, 'Explorer'));
-  return parts.join('');
-}
-
-function showToast(msg, ok=true) {
-  const t = $('toast');
-  t.textContent = msg;
-  t.className = `fixed bottom-4 right-4 z-[60] px-4 py-2 rounded border text-xs shadow-lg max-w-[90vw] ${ok?'border-emerald-700 bg-emerald-950 text-emerald-200':'border-red-700 bg-red-950 text-red-200'}`;
-  t.classList.remove('hidden');
-  setTimeout(() => t.classList.add('hidden'), 3200);
-}
-
-async function copyText(t) {
-  if (!t) return;
-  try { await navigator.clipboard.writeText(t); showToast('Copied to clipboard'); } catch { showToast('Copy failed', false); }
-}
-
-async function fetchWithRetry(url, opts={}, attempts=12, intervalMs=4000) {
-  const banner = $('wakeBanner');
-  for (let i = 1; i <= attempts; i++) {
-    try {
-      const r = await fetch(url, opts);
-      if (r.ok) { banner.classList.add('hidden'); return r; }
-    } catch { /* retry */ }
-    banner.classList.remove('hidden');
-    banner.textContent = `Waking up Render server... attempt ${i}/${attempts}`;
-    await new Promise(res => setTimeout(res, intervalMs));
-  }
-  banner.textContent = 'Server unavailable after retries';
-  throw new Error('wake timeout');
-}
-
-function linkBtn(href, label) {
-  if (!href) return '';
-  return `<a href="${esc(href)}" target="_blank" rel="noopener" class="text-cyan-500 underline mr-1">${label}</a>`;
-}
-
-function renderSourceBadges(status) {
-  const el = $('sourceBadges');
-  if (!status) { el.innerHTML = ''; return; }
-  const labels = { geckoterminal:'Gecko', defillama:'Llama', vfat:'vfat', lighter:'Lighter', hyperliquid:'HL' };
-  el.innerHTML = Object.entries(labels).map(([k,lb]) => {
-    const row = status[k] || {};
-    const partial = typeof row.error === 'string' && row.error.startsWith('partial:');
-    const ok = ((row.count || 0) > 0 && !row.error) || partial;
-    const cls = partial ? 'border-amber-700 text-amber-300' : (ok ? 'border-emerald-800 text-emerald-400' : 'border-red-800 text-red-400');
-    const note = row.error ? ` · ${esc(String(row.error).slice(0, 42))}` : '';
-    return `<span class="px-1.5 py-0.5 border rounded ${cls}" title="${esc(row.error || '')}">${lb} ${row.count??0}${partial ? ' partial' : ''}${(!ok && row.error) ? note : ''}</span>`;
-  }).join('');
-}
-
-function tickCountdown() {
-  const sec = scanMeta.next_refresh_in_seconds;
-  if (sec == null) { $('refreshCountdown').textContent = 'Next refresh: —'; return; }
-  const n = Math.max(0, Math.floor(sec - (Date.now() - (window._scanTick||Date.now()))/1000));
-  $('refreshCountdown').textContent = scanMeta.is_refreshing ? 'Refreshing…' : `Next refresh: ${n}s`;
-}
-
-function openContracts(p) {
-  const body = $('modalBody');
-  const t0v = p.token0_verified ? 'Verified' : 'Unverified';
-  const t1v = p.token1_verified ? 'Verified' : 'Unverified';
-  const poolLine = p.contract_verified
-    ? `<p><b>Pool</b> <span class="text-slate-400">${esc(p.pool_address)}</span> ${verifiedBadge(p)}
-      <button class="text-cyan-400 ml-1 btn-copy" data-v="${esc(p.pool_address)}">Copy</button>
-      ${linkBtn(p.explorer_url,'Explorer')}</p>`
-    : `<p><b>Pool</b> <span class="text-slate-400">No on-chain pair (yield/lending)</span></p>`;
-  body.innerHTML = `
-    ${poolLine}
-    <p><b>Token0 ${esc(p.token0_symbol||p.token0)}</b> <span class="${p.token0_verified?'text-emerald-400':'text-red-400'}">${t0v}</span><br/>
-      ${esc(p.token0_address||'—')} · $${(p.token0_price_usd||0).toFixed(4)}
-      <button class="text-cyan-400 btn-copy" data-v="${esc(p.token0_address||'')}">Copy</button></p>
-    <p><b>Token1 ${esc(p.token1_symbol||p.token1)}</b> <span class="${p.token1_verified?'text-emerald-400':'text-red-400'}">${t1v}</span><br/>
-      ${esc(p.token1_address||'—')} · $${(p.token1_price_usd||0).toFixed(4)}
-      <button class="text-cyan-400 btn-copy" data-v="${esc(p.token1_address||'')}">Copy</button></p>
-    <p>Fee tier ${(p.fee_tier_pct??((p.fee_tier||0)*100)).toFixed(2)}% · Age ${(p.pool_age_days??'?')}d ${p.is_new_pool?'<span class="text-amber-400">NEW POOL</span>':''}</p>
-    <p>Buys ${p.buys_24h??'—'} / Sells ${p.sells_24h??'—'} · Buyers ${p.buyers_24h??'—'} / Sellers ${p.sellers_24h??'—'}</p>
-    <p>Wash trade: <b class="${p.wash_trade_flag?'text-red-400':'text-slate-400'}">${p.wash_trade_flag?'FLAGGED':'clear'}</b></p>
-    <p class="text-amber-500">Trap: ${esc((p.trap_reasons||[]).join('; ')||'none')}</p>
-    <p class="text-red-400/80">Freeze: ${esc((p.freeze_risk_tags||p.risk_tags||[]).join(' '))}</p>`;
-  body.querySelectorAll('.btn-copy').forEach(b => b.onclick = () => copyText(b.dataset.v));
-  $('contractModal').classList.remove('hidden');
-}
-
-async function checkHealth() {
-  try {
-    const r = await fetch('/api/health');
-    const j = await r.json();
-    $('health').textContent = j.status === 'ok' ? '● API online' : 'API issue';
-    $('health').className = 'text-[10px] text-emerald-500';
-  } catch {
-    $('health').textContent = '● offline';
-    $('health').className = 'text-[10px] text-red-500';
-  }
-}
-
-function fmt(n, d=1) {
-  if (n == null || isNaN(n)) return '—';
-  if (Math.abs(n) >= 1e6) return '$' + (n/1e6).toFixed(2) + 'M';
-  if (Math.abs(n) >= 1e3) return '$' + (n/1e3).toFixed(1) + 'K';
-  return Number(n).toFixed(d);
-}
-
-function feeLabel(p) {
-  const apr = Number(p.real_fee_apr ?? p.fee_apr ?? 0);
-  if (!apr && p.voter_fee_apr) return '~' + Number(p.voter_fee_apr).toFixed(1) + '% voters';
-  if (!apr && p.fee_estimated) return '—';
-  const prefix = p.fee_estimated ? '~' : '';
-  const src = p.fee_source === 'vfat' ? ' vfat' : (p.fee_source === 'defillama' ? ' llama' : '');
-  return prefix + apr.toFixed(1) + '%' + src;
-}
-
-function aprRangeLabel(p) {
-  if (p.apr_band_label) return `<span class="text-slate-500 text-[10px] block">@${esc(p.apr_band_label)}</span>`;
-  if (p.apr_band_min_pct == null || p.apr_band_max_pct == null) return '';
-  const lo = Number(p.apr_band_min_pct);
-  const hi = Number(p.apr_band_max_pct);
-  return `<span class="text-slate-500 text-[10px] block">@${lo >= 0 ? '+' : ''}${lo.toFixed(1)}%…${hi >= 0 ? '+' : ''}${hi.toFixed(1)}%</span>`;
-}
-
-function applyAprBandFromPool(p, spot) {
-  if (p.apr_band_min_pct == null || p.apr_band_max_pct == null) {
-    applyBand(0.05);
-    return;
-  }
-  const lo = Number(p.apr_band_min_pct) / 100;
-  const hi = Number(p.apr_band_max_pct) / 100;
-  $('calcPa').value = (spot * (1 + lo)).toPrecision(8);
-  $('calcPb').value = (spot * (1 + hi)).toPrecision(8);
-}
-
-function bestNow(list) {
-  const quality = (p) => {
-    const apr = Math.min(Number(p.total_real_apr || 0), 80);
-    const tvl = Number(p.tvl_usd || 0);
-    const vol = Number(p.vol_24h_usd || 0);
-    const ratio = tvl > 0 ? vol / tvl : 0;
-    const sustain = (ratio >= 0.05 && ratio <= 6) ? 1.35 : (vol > 0 ? 1 : 0.8);
-    const dollars = Math.min(Number(p.est_fee_usd_day || 0), 8000);
-    return apr * sustain + Math.log10(Math.max(tvl, 10)) * 2 + dollars / 80;
-  };
-  const strong = (list || []).filter(p => {
-    if (p.trap_risk) return false;
-    const apr = Number(p.total_real_apr || 0);
-    return (p.tvl_usd || 0) >= 100000 && apr >= 8 && apr <= 480;
-  }).sort((a, b) => quality(b) - quality(a));
-  if (strong.length) return strong.slice(0, 40);
-  const fallback = (list || []).filter(p => (p.tvl_usd || 0) >= 50000 && Number(p.total_real_apr || 0) > 0 && !p.trap_risk);
-  fallback.sort((a, b) => quality(b) - quality(a));
-  return fallback.slice(0, 40);
-}
-
-function filteredPools() {
-  const q = ($('searchBox').value || '').toLowerCase();
-  let rows = pools.filter(p => {
-    if (activePreset === 'watch' && !watchSet().has(poolKey(p))) return false;
-    if (activePreset === 'hedge' && !(p.hedge && p.hedge.hedgeable)) return false;
-    if (activePreset === 'nofreeze' && p.freeze_risk) return false;
-    if (activeCategory !== 'all' && (p.category || 'CLMM / DEX') !== activeCategory) return false;
-    if (activePreset === 'vfat' && !(p.vfat_supported || (p.dex||'').toLowerCase().includes('aerodrome'))) return false;
-    if ($('fHideTraps').checked && p.trap_risk) return false;
-    if ($('fQualityOnly') && $('fQualityOnly').checked && p.quality_ok === false) return false;
-    if (q && !(`${p.name} ${p.dex} ${p.chain}`.toLowerCase().includes(q))) return false;
-    return true;
-  });
-  if (activePreset === 'best' || activePreset === 'gems') {
-    return bestNow(rows.length ? rows : pools);
-  }
-  rows.sort((a,b) => {
-    let va = a[sortKey] ?? 0, vb = b[sortKey] ?? 0;
-    if (sortKey === 'fee_reward_apr') { va = a.fee_reward_apr ?? (a.fee_apr||0)+(a.reward_apr||0); vb = b.fee_reward_apr ?? (b.fee_apr||0)+(b.reward_apr||0); }
-    return sortAsc ? va - vb : vb - va;
-  });
-  if (activePreset === 'diverse') {
-    rows = rows.filter((p, _i, arr) => arr.filter(x => x.chain === p.chain).indexOf(p) < 3);
-  }
-  return rows;
-}
-
-function renderMobileCards() {
-  const wrap = $('mobilePoolCards');
-  if (!wrap) return;
-  wrap.innerHTML = '';
-  for (const p of filteredPools()) {
-    const h = p.hedge || {};
-    const card = document.createElement('div');
-    card.className = 'border border-border rounded p-3 space-y-1';
-    card.innerHTML = `
-      <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alpha_score}</span>
-        <button class="m-star text-amber-300">${watchSet().has(poolKey(p))?'★':'☆'}</button></div>
-      <div class="text-slate-500">${esc(p.chain)} · ${esc(p.dex)} · TVL ${fmt(p.tvl_usd)}</div>
-      <div>Net ${(p.net_apr||0).toFixed(1)}% · fee ${(p.real_fee_apr||0).toFixed(1)}% · ${p.routes_exclusive ? 'gauge' : 'rew'} ${(p.reward_apr||0).toFixed(1)}% ${aprRangeLabel(p)}</div>
-      <div class="text-[10px]">${esc(p.category||'')} · ${esc((p.risk_tags||[]).join(' '))}</div>
-      <div class="text-[10px] text-slate-400">${esc(p.optional_hedge||'No perp hedge (optional)')}</div>
-      ${p.direct_pool_url?`<a href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener" class="text-emerald-400">Open Pool ↗</a>`:''}
-      <div class="text-[10px]">${poolLinkRow(p)}</div>
-      <div class="flex flex-wrap gap-2 pt-1">
-        ${p.contract_verified?`<button class="text-cyan-400 m-copy">Copy 0x…</button>`:''}
-        <button class="text-emerald-400 m-sim">Simulate</button>
-        <button class="text-emerald-300 m-replay">Replay</button>
-        <button class="text-slate-300 m-contract">Contracts</button>
-        <button class="text-cyan-400 m-hedge">Hedge</button>
-      </div>`;
-    const mc = card.querySelector('.m-copy');
-    if (mc) mc.onclick = () => copyText(p.pool_address);
-    const ms = card.querySelector('.m-star');
-    if (ms) ms.onclick = () => toggleWatch(poolKey(p));
-    const msim = card.querySelector('.m-sim');
-    if (msim) msim.onclick = () => openCalculator(p);
-    const mrp = card.querySelector('.m-replay');
-    if (mrp) mrp.onclick = () => runReplay(p);
-    card.querySelector('.m-contract').onclick = () => openContracts(p);
-    card.querySelector('.m-hedge').onclick = () => openCalculator(p);
-    wrap.appendChild(card);
-  }
-}
-
-function renderPools() {
-  const body = $('poolBody');
-  body.innerHTML = '';
-  const rows = filteredPools();
-  if (!rows.length) {
-    const empty = document.createElement('tr');
-    empty.innerHTML = '<td class="p-4 text-slate-400" colspan="13">No pools in this filter. Turn off Hide Traps or pick All.</td>';
-    body.appendChild(empty);
-  }
-  for (const p of rows) {
-    const tr = document.createElement('tr');
-    tr.className = 'border-b border-border/50 hover:bg-slate-900/50';
-    const gem = p.is_hidden_gem ? '<span class="text-cyan-400">◆</span> ' : '';
-    const risk = [...(p.risk_tags||[]), ...(p.trap_risk?['TRAP']:[])].join(' ');
-    const h = p.hedge || {};
-    const addr = truncAddr(p.pool_address, p.contract_verified);
-    tr.innerHTML = `
-      <td class="p-2 font-bold ${p.alpha_score>=60?'text-cyan-300':''}">${p.alpha_score?.toFixed?.(0) ?? p.alpha_score}</td>
-      <td class="p-2 min-w-[120px]">${gem}${esc(p.name)}<br/><span class="text-slate-500">${esc(p.dex)}</span></td>
-      <td class="p-2">${esc(p.chain)}<br/><span class="text-[10px] text-slate-500">${esc(p.category||'')}</span></td>
-      <td class="p-2">${fmt(p.tvl_usd)}</td>
-      <td class="p-2 whitespace-nowrap">${fmt(p.vol_24h_usd)} / ${p.vol_tvl ?? '—'}x</td>
-      <td class="p-2">${fmt(p.est_fee_usd_day, 0)}</td>
-      <td class="p-2">${feeLabel(p)}<br/><span class="text-slate-500">${p.routes_exclusive ? 'gauge' : 'rew'} ${(p.reward_apr||0).toFixed(1)}%</span></td>
-      <td class="p-2">${(p.fee_reward_apr ?? p.net_apr ?? 0).toFixed(1)}%<br/><span class="text-slate-500">${esc(p.yield_route || '')}</span></td>
-      <td class="p-2 text-emerald-400">${(p.net_apr??0).toFixed(1)}% ${aprRangeLabel(p)}</td>
-      <td class="p-2 text-[10px]">${esc(p.optional_hedge||'—')}<br/>${h.ticker||''} ${h.hedgeable?(h.funding_apr??0).toFixed(1)+'%':''}</td>
-      <td class="p-2 text-[10px]"><code>${esc(addr)}</code>${verifiedBadge(p)}
-        ${p.contract_verified?'<button class="text-cyan-400 btn-copy-addr">Copy 0x…</button>':''}</td>
-      <td class="p-2 text-[10px] space-y-1">
-        ${p.direct_pool_url?`<a class="text-emerald-400 font-semibold block" href="${esc(p.direct_pool_url)}" target="_blank" rel="noopener">Open Pool ↗</a>`:''}
-        <span class="hidden md:inline">${poolLinkRow(p)}</span>
-      </td>
-      <td class="p-2 text-[10px] text-amber-500/90">${esc(risk)}</td>
-      <td class="p-2 space-y-1">
-        <button class="text-cyan-400 underline btn-hedge block touch-manipulation">Simulate / Go-NoGo</button>
-        <button class="text-emerald-300 underline btn-replay block touch-manipulation">Replay 7D</button>
-        <button class="text-amber-300 btn-star">${watchSet().has(poolKey(p))?'★':'☆'}</button>
-        <button class="text-slate-300 underline btn-contract block touch-manipulation">Contracts</button>
-      </td>`;
-    tr.querySelector('.btn-hedge').onclick = () => openCalculator(p);
-    const rp = tr.querySelector('.btn-replay');
-    if (rp) rp.onclick = () => runReplay(p);
-    const st = tr.querySelector('.btn-star');
-    if (st) st.onclick = () => toggleWatch(poolKey(p));
-    tr.querySelector('.btn-contract').onclick = () => openContracts(p);
-    const cpy = tr.querySelector('.btn-copy-addr');
-    if (cpy) cpy.onclick = () => copyText(p.pool_address || '');
-    body.appendChild(tr);
-  }
-  renderMobileCards();
-}
-
-function esc(s) { return (s??'').toString().replace(/</g,'&lt;'); }
-
-function chainLabel(c) {
-  const m = { hyperevm: 'HyperEVM', monad: 'Monad' };
-  return m[c] || c;
-}
-
-function updateChainFilterOptions(poolList) {
-  const sel = $('chainFilter');
-  const cur = sel.value || 'all';
-  const chains = [...new Set((poolList || []).map(p => p.chain).filter(Boolean))].sort();
-  const pin = ['monad', 'hyperevm'];
-  const ordered = ['all'];
-  for (const p of pin) if (chains.includes(p)) ordered.push(p);
-  for (const c of chains) if (!pin.includes(c)) ordered.push(c);
-  sel.innerHTML = '';
-  for (const c of ordered) {
-    const opt = document.createElement('option');
-    opt.value = c;
-    opt.textContent = c === 'all' ? 'All' : chainLabel(c);
-    sel.appendChild(opt);
-  }
-  if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
-  else sel.value = 'all';
-}
-
-async function loadScanner() {
-  const chain = $('chainFilter').value;
-  try {
-    const r = await fetchWithRetry(`/api/scanner/pools?chain=${encodeURIComponent(chain)}`);
-    const j = await r.json();
-    pools = j.pools || [];
-    scanMeta = j;
-    window._scanTick = Date.now();
-    updateChainFilterOptions(pools);
-    renderSourceBadges(j.source_status);
-    $('scanStatus').textContent = `Cached ${pools.length} pools · updated ${j.last_updated_utc || '—'}`;
-    renderPools();
-    tickCountdown();
-  } catch (e) {
-    $('scanStatus').textContent = 'Scan failed: ' + e.message;
-  }
-}
-
-function switchTab(name) {
-  document.querySelectorAll('.tab-panel').forEach(el => el.classList.add('hidden'));
-  document.querySelectorAll('.tab-btn').forEach(el => { el.classList.remove('tab-active'); el.classList.add('text-slate-400'); });
-  $('tab-' + name).classList.remove('hidden');
-  document.querySelector(`[data-tab="${name}"]`).classList.add('tab-active');
-  document.querySelector(`[data-tab="${name}"]`).classList.remove('text-slate-400');
-  if (name === 'positions') loadPositions();
-}
-
-function poolSpot(p) {
-  if (p.pair_type === 'volatile_volatile' && p.hedge?.mark_px > 0 && p.quote_mark) return p.hedge.mark_px;
-  if (p.token0_price_usd > 0) return p.token0_price_usd;
-  if (p.hedge?.mark_px > 0) return p.hedge.mark_px;
-  return 1;
-}
-
-function applyBand(band) {
-  const mark = +$('calcSpot').value || 1;
-  $('calcPa').value = (mark * (1 - band)).toPrecision(8);
-  $('calcPb').value = (mark * (1 + band)).toPrecision(8);
-}
-
-function quotedBandPrices(p, spot) {
-  if (p.apr_band_min_pct == null || p.apr_band_max_pct == null) return [null, null];
-  return [spot * (1 + Number(p.apr_band_min_pct) / 100), spot * (1 + Number(p.apr_band_max_pct) / 100)];
-}
-
-async function previewSim() {
-  const box = $('simBox');
-  if (!selectedPool) return;
-  const capital = +$('calcLp').value || 0;
-  const apr = +(selectedPool.total_real_apr ?? selectedPool.real_fee_apr ?? selectedPool.fee_apr ?? 0);
-  const pa = +$('calcPa').value;
-  const pb = +$('calcPb').value;
-  const spot = +$('calcSpot').value || 1;
-  box.classList.remove('hidden');
-  if (!(pb > pa && pa > 0 && capital > 0)) {
-    box.innerHTML = '<span class="text-amber-300">Set a valid range (upper &gt; lower) and capital.</span>';
-    return;
-  }
-  const [qlo, qhi] = quotedBandPrices(selectedPool, spot);
-  let sim;
-  try {
-    const r = await fetch('/api/calculator/simulate', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({
-        capital_usd: capital,
-        apr,
-        p_now: spot,
-        p_lower: pa,
-        p_upper: pb,
-        apr_already_concentrated: !!selectedPool.apr_already_concentrated,
-        quoted_lower: qlo,
-        quoted_upper: qhi,
-      }),
-    });
-    sim = await r.json();
-    if (!r.ok) throw new Error(sim.detail || 'simulate failed');
-  } catch (err) {
-    box.innerHTML = `<span class="text-amber-300">Simulation unavailable: ${esc(err.message)}</span>`;
-    return;
-  }
-  const note = sim.apr_already_concentrated
-    ? (sim.apr_rescaled_for_range ? 'Quoted APR rescaled to the chosen range' : 'Quoted APR already assumes this concentrated band')
-    : 'Pool-wide APR scaled by range concentration';
-  box.innerHTML = `<div class="text-emerald-300 font-bold text-sm">Simulation</div>
-    <div>Route APR <b>${apr.toFixed(1)}%</b> · range factor <b>${Number(sim.concentration_multiplier).toFixed(2)}x</b> · range APR <b>${Number(sim.concentrated_apr).toFixed(1)}%</b></div>
-    <div class="text-slate-500">${esc(note)}</div>
-    <div>On $${capital.toLocaleString()}: about <b>$${Number(sim.daily_yield_usd).toFixed(2)}/day</b> · <b>$${Number(sim.weekly_yield_usd).toFixed(2)}/week</b></div>
-    <div>CLMM IL if price −10%: <b>${sim.il_m10_pct}%</b> ($${sim.il_m10_usd}) · −20% ${sim.il_m20_pct}% · +20% ${sim.il_p20_pct}% · +50% ${sim.il_p50_pct}%</div>
-    <div class="text-slate-500">Full-range IL −10% would be ${sim.il_m10_full_range_pct}%.</div>
-    <div>Days of yield to offset a −10% IL: <b>${sim.break_even_days}</b></div>
-    <div class="text-slate-500">Pool-wide fee flow ≈ ${fmt(selectedPool.est_fee_usd_day, 0)} / day (all LPs).</div>`;
-}
-
-async function runReplay(p) {
-  selectedPool = p;
-  switchTab('calculator');
-  const box = $('replayBox');
-  box.classList.remove('hidden');
-  box.innerHTML = '<div class="text-amber-300">Running 7D historical replay… this can take 30–40 seconds.</div>';
-  const money = (n) => (n == null || Number.isNaN(Number(n))) ? '—' : ('$' + Number(n).toFixed(2));
-  const pct1 = (n) => (n == null || Number.isNaN(Number(n))) ? '—' : (Number(n).toFixed(1) + '%');
-  try {
-    const r = await fetch('/api/replay', {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({
-        chain: p.chain,
-        pool_address: p.pool_address,
-        days: 7,
-        tick_spacing: p.tick_spacing || null,
-        pool: p,
-      }),
-    });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.detail || 'replay failed');
-    const tone = j.status === 'verified' ? 'text-emerald-300' : (j.status === 'unverified' ? 'text-amber-300' : 'text-red-300');
-    box.innerHTML = `<div class="${tone} font-bold">Replay ${esc(j.status || 'failed')}${j.cached ? ' · cached' : ''}</div>
-      <div>LP end ${money(j.ending_value_usd)} · HODL ${money(j.hodl_end_usd)} · vs HODL ${money(j.pnl_vs_hodl_usd)}</div>
-      <div>Fees ${money(j.fees_usd)} · time in range ${pct1(j.time_in_range_pct)} · drawdown ${pct1(j.drawdown_pct)}</div>
-      <div>Fee method: ${esc(j.fee_method || 'unknown')}</div>
-      <div class="text-slate-400">${esc(j.reason || j.drawdown_note || 'Replay complete')}</div>`;
-  } catch (err) {
-    box.innerHTML = `<div class="text-red-300">Replay failed: ${esc(err.message)}</div>`;
-  }
-}
-
-function openCalculator(p) {
-  selectedPool = p;
-  switchTab('calculator');
-  const spot = poolSpot(p);
-  $('calcSpot').value = spot;
-  const bandNote = p.apr_band_label ? ` · APR band ${esc(p.apr_band_label)}` : '';
-  $('calcMeta').innerHTML = `<div class="font-bold text-accent">${esc(p.name)}</div>
-    <div>${esc(p.chain)} · ${esc(p.dex)} · fee ${(p.real_fee_apr??p.fee_apr??0).toFixed(1)}% · ${p.routes_exclusive ? 'gauge' : 'reward'} ${(p.reward_apr||0).toFixed(1)}% · net ${(p.net_apr??p.total_real_apr??0).toFixed(1)}% (${esc(p.yield_route||'')}) · fee flow ${fmt(p.est_fee_usd_day,0)}/day${bandNote}</div>
-    <div class="text-slate-500">${esc((p.quality_labels||[]).join(' ') || 'No quality flags')} ${p.prior_week_apr!=null ? '· prior week APR '+Number(p.prior_week_apr).toFixed(1)+'%' : ''}</div>
-    <div class="text-slate-500">${p.is_hidden_gem ? 'Money maker' : 'Not a money-maker filter match'} · ${esc((p.risk_tags||[]).join(' '))}</div>
-    <button type="button" id="btnReplay" class="mt-1 border border-emerald-800 px-2 py-1 rounded text-emerald-300">Run 7D replay</button>`;
-  const replayBtn = $('btnReplay');
-  if (replayBtn) replayBtn.onclick = () => runReplay(p);
-  applyAprBandFromPool(p, spot);
-  previewSim();
-  runCalc();
-}
-
-async function runCalc() {
-  if (!selectedPool) { alert('Select a pool first'); return; }
-  previewSim();
-  const body = {
-    pool: selectedPool,
-    lp_capital_usd: +$('calcLp').value,
-    p_now: +$('calcSpot').value || 1,
-    p_a: +$('calcPa').value,
-    p_b: +$('calcPb').value,
-    mode: $('calcMode').value,
-    exempt_token: $('calcExempt').value,
-    portfolio_total_usd: +$('calcPort').value,
-    free_cash_usd: +$('calcFree').value,
-    open_position_count: +$('calcOpen').value,
-    volatile_is_token0: selectedPool.volatile_token0 !== false,
-  };
-  let j;
-  try {
-    const r = await fetch('/api/calculator/go-no-go', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
-    j = await r.json();
-    if (!r.ok) throw new Error(j.detail || 'calculator failed');
-  } catch (err) {
-    $('goBanner').classList.remove('hidden');
-    $('goBanner').className = 'mb-4 p-4 rounded border border-amber-600 bg-amber-950/40 text-amber-200 text-center';
-    $('goBanner').textContent = 'Simulation is shown above. Risk check failed: ' + err.message;
-    return;
-  }
-  const ban = $('goBanner');
-  ban.classList.remove('hidden');
-  if (j.verdict === 'GO') {
-    ban.className = 'mb-4 p-4 rounded border border-emerald-600 bg-emerald-950/50 text-emerald-300 text-center text-xl font-bold';
-    ban.textContent = 'GO';
-  } else {
-    ban.className = 'mb-4 p-4 rounded border border-red-600 bg-red-950/50 text-red-300 text-center text-xl font-bold';
-    ban.textContent = 'NO-GO: ' + (j.violations||[]).join('; ');
-  }
-  $('calcWarnings').textContent = (j.warnings||[]).join(' · ');
-  const snap = j.snapshot || {};
-  if (j.simulation) {
-    const sim = j.simulation;
-    const box = $('simBox');
-    box.classList.remove('hidden');
-    box.innerHTML = `<b>CLMM range</b> factor ${sim.concentration_multiplier} · range APR ${sim.concentrated_apr}%<br/>
-      Daily $${sim.daily_yield_usd} · Weekly $${sim.weekly_yield_usd}<br/>
-      CLMM IL -10% ${sim.il_m10_pct}% ($${sim.il_m10_usd}) · -20% ${sim.il_m20_pct}% · +20% ${sim.il_p20_pct}% · +50% ${sim.il_p50_pct}%<br/>
-      Full-range IL -10% ${sim.il_m10_full_range_pct ?? '—'}%<br/>
-      Break-even days (offset -10% IL): ${sim.break_even_days}<br/>
-      Max allowed USD: ${j.max_allowed_usd} · Optional short units: ${(snap.short_units||0).toFixed(4)}`;
-  }
-  $('calcMetrics').innerHTML = ['short_units','short_usd','isolated_margin_usd','liquidation_price','delta_drift_pct','range_status'].map(k =>
-    `<div class="border border-border p-2 rounded"><span class="text-slate-500">${k}</span><br/>${typeof snap[k]==='number'?snap[k].toFixed(4):snap[k]}</div>`).join('');
-  const lb = $('ladderBody');
-  lb.innerHTML = '';
-  (j.ladder||[]).forEach(row => {
-    const tr = document.createElement('tr');
-    tr.className = row.highlight ? 'bg-red-950/40 text-red-200' : 'border-b border-border/40';
-    const px = Number(row.price); const tu = Number(row.target_short_units); const du = Number(row.delta_units);
-    tr.innerHTML = `<td class="p-2">${row.step}</td><td class="p-2">${Number.isFinite(px)?px.toPrecision(6):'—'}</td><td class="p-2">${Number.isFinite(tu)?tu.toFixed(6):'—'}</td><td class="p-2">${Number.isFinite(du)?du.toFixed(6):'—'}</td><td class="p-2">${esc(row.action)}</td>`;
-    lb.appendChild(tr);
-  });
-  window._lastCalc = { body, j };
-}
-
-async function savePosition() {
-  if (!selectedPool || !window._lastCalc) { alert('Run calculator first'); return; }
-  const body = window._lastCalc.body;
-  const j = window._lastCalc.j;
-  const quote = body.mode === 'volatile_volatile' ? (selectedPool.hedge?.ticker === 'ETH' ? 'ETH' : 'ETH') : 'USD';
-  const base = j.hedge?.ticker || '';
-  const payload = {
-    name: selectedPool.name,
-    pair: selectedPool.name,
-    chain: selectedPool.chain,
-    dex: selectedPool.dex,
-    mode: body.mode,
-    exempt_token: body.exempt_token,
-    lp_capital_usd: body.lp_capital_usd,
-    p_lower: body.p_a,
-    p_upper: body.p_b,
-    volatile_is_token0: body.volatile_is_token0,
-    current_short_units: j.snapshot?.short_units || 0,
-    hedge_ticker: base,
-    base_ticker: base,
-    quote_ticker: selectedPool.pair_type === 'volatile_volatile' ? 'ETH' : 'USD',
-    hedge_venue: j.hedge?.venue || '',
-    leverage: 10,
-    entry_price: j.snapshot?.range_status ? body.p_a : (j.hedge?.mark_px || 0),
-    portfolio_total_usd: body.portfolio_total_usd,
-  };
-  if (selectedPool.pair_type === 'volatile_volatile') {
-    const t1 = (selectedPool.token1_symbol || selectedPool.token1 || 'ETH').toUpperCase();
-    payload.quote_ticker = t1.includes('ETH') ? 'ETH' : (j.hedge?.ticker || 'USD');
-  }
-  await fetch('/api/positions', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
-  mirrorPositionsLocal();
-  alert('Saved — see Active Positions Monitor');
-  switchTab('positions');
-}
-
-function mirrorPositionsLocal() {
-  fetch('/api/positions').then(r => r.json()).then(j => {
-    localStorage.setItem(LS_POS_KEY, JSON.stringify(j.positions || []));
-  });
-}
-
-async function loadPositions() {
-  $('posStatus').textContent = 'Loading…';
-  const r = await fetchWithRetry('/api/positions');
-  const j = await r.json();
-  const cards = $('posCards');
-  cards.innerHTML = '';
-  let list = j.positions || [];
-  const cached = localStorage.getItem(LS_POS_KEY);
-  if (!list.length && cached) {
-    try { list = JSON.parse(cached); $('posStatus').textContent = `${list.length} from local backup`; }
-    catch { /* noop */ }
-  } else {
-    localStorage.setItem(LS_POS_KEY, JSON.stringify(list));
-  }
-  $('posStatus').textContent = `${list.length} position(s)`;
-  for (const p of list) {
-    const alerts = (p.alerts||[]).map(a => `<aside class="bg-red-900/40 border border-red-700 text-red-200 text-[10px] p-1 rounded">${esc(a)}</aside>`).join('');
-    const statusColor = p.range_status === 'OUT OF RANGE' ? 'text-red-400' : (p.range_status?.includes('NEAR') ? 'text-amber-400' : 'text-emerald-400');
-    const el = document.createElement('div');
-    el.className = 'border border-border rounded p-3 space-y-2';
-    const barPct = p.range_bar_pct != null ? p.range_bar_pct : Math.min(100, Math.max(0, ((p.mark_px - p.p_lower)/(p.p_upper - p.p_lower))*100));
-    el.innerHTML = `
-      <div class="flex justify-between">
-        <span class="font-bold">${esc(p.name)}</span>
-        <div class="flex gap-2">
-          <button data-id="${p.id}" class="text-cyan-400 text-[10px] btn-edit">edit</button>
-          <button data-id="${p.id}" class="text-red-400 text-[10px] btn-del">delete</button>
-        </div>
-      </div>
-      <div class="text-slate-500">${esc(p.chain)} · ${esc(p.pricing_mode||'usd')} ${esc(p.base_ticker||p.hedge_ticker||'')}/${esc(p.quote_ticker||'USD')}</div>
-      ${alerts}
-      <div class="${statusColor}">${esc(p.range_status)} · mark ${(p.mark_px||0).toFixed(4)} · lower ${(p.dist_to_lower_pct||0).toFixed(1)}% · upper ${(p.dist_to_upper_pct||0).toFixed(1)}%</div>
-      <div class="h-2 bg-slate-800 rounded relative"><div class="absolute top-0 h-2 w-0.5 bg-amber-300" style="left:${barPct}%"></div></div>
-      <div class="text-cyan-300">${esc(p.hedge_action||'')}</div>
-      <div class="grid grid-cols-2 gap-1 text-[10px]">
-        <div>Δ drift ${(p.delta_drift_pct||0).toFixed(2)}%</div>
-        <div>Funding ${(p.funding_apr||0).toFixed(1)}%</div>
-        <div>Target short ${(p.target_short_units||0).toFixed(4)}</div>
-        <div>${esc(p.rebalance_hint||'')}</div>
-      </div>`;
-    el.querySelector('.btn-edit').onclick = async () => {
-      const cap = prompt('LP capital USD', p.lp_capital_usd); if (cap===null) return;
-      const pl = prompt('P lower', p.p_lower); if (pl===null) return;
-      const pu = prompt('P upper', p.p_upper); if (pu===null) return;
-      const sh = prompt('Current short units', p.current_short_units); if (sh===null) return;
-      const lev = prompt('Leverage', p.leverage); if (lev===null) return;
-      const qt = prompt('Quote ticker', p.quote_ticker||'USD'); if (qt===null) return;
-      const body = { lp_capital_usd:+cap, p_lower:+pl, p_upper:+pu, current_short_units:+sh, leverage:+lev, quote_ticker:qt };
-      await fetch(`/api/positions/${p.id}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
-      mirrorPositionsLocal();
-      showToast('Position updated');
-      loadPositions();
-    };
-    el.querySelector('.btn-del').onclick = async () => {
-      await fetch(`/api/positions/${p.id}`, { method:'DELETE' });
-      mirrorPositionsLocal();
-      loadPositions();
-    };
-    cards.appendChild(el);
-  }
-}
-
-document.querySelectorAll('.tab-btn').forEach(btn => btn.onclick = () => switchTab(btn.dataset.tab));
-document.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => {
-  const k = th.dataset.sort;
-  if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = false; }
-  renderPools();
-});
-$('fHideTraps').addEventListener('change', renderPools);
-if ($('fQualityOnly')) $('fQualityOnly').addEventListener('change', renderPools);
-$('searchBox').addEventListener('input', renderPools);
-document.querySelectorAll('.cat-pill').forEach(btn => btn.onclick = () => {
-  activeCategory = btn.dataset.cat;
-  document.querySelectorAll('.cat-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
-  btn.classList.add('border-cyan-800','text-cyan-300');
-  renderPools();
-});
-document.querySelectorAll('.preset-pill').forEach(btn => btn.onclick = () => {
-  activePreset = btn.dataset.preset;
-  if (activePreset === 'gems') { sortKey = 'est_fee_usd_day'; sortAsc = false; }
-  document.querySelectorAll('.preset-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
-  btn.classList.add('border-cyan-800','text-cyan-300');
-  renderPools();
-});
-$('btnResetFilters').onclick = () => {
-  activePreset = 'all';
-  activeCategory = 'all';
-  $('fHideTraps').checked = false;
-  if ($('fQualityOnly')) $('fQualityOnly').checked = false;
-  $('searchBox').value = '';
-  $('chainFilter').value = 'all';
-  document.querySelectorAll('.preset-pill, .cat-pill').forEach(b => b.classList.remove('border-cyan-800','text-cyan-300'));
-  document.querySelector('[data-preset="all"]').classList.add('border-cyan-800','text-cyan-300');
-  document.querySelector('[data-cat="all"]').classList.add('border-cyan-800','text-cyan-300');
-  loadScanner();
-};
-$('chainFilter').onchange = loadScanner;
-$('btnRefresh').onclick = loadScanner;
-async function forceRefreshScan() {
-  const btn = $('btnForceRefresh');
-  const prev = btn.textContent;
-  btn.disabled = true;
-  btn.innerHTML = '<span class="inline-block animate-pulse">⟳ Scanning live sources...</span>';
-  try {
-    const res = await fetch('/api/scanner/refresh', {method:'POST'});
-    if (!res.ok) throw new Error('refresh failed');
-    const deadline = Date.now() + 60000;
-    while (Date.now() < deadline) {
-      const meta = await (await fetch(`/api/scanner/pools?chain=${encodeURIComponent($('chainFilter').value)}`)).json();
-      scanMeta = meta;
-      renderSourceBadges(meta.source_status);
-      if (!meta.is_refreshing) {
-        pools = meta.pools || [];
-        renderPools();
-        $('scanStatus').textContent = `Cached ${pools.length} pools · updated ${meta.last_updated_utc || '—'}`;
-        showToast(`Scan complete: ${pools.length} pools updated`);
-        break;
-      }
-      await new Promise(r => setTimeout(r, 2000));
-    }
-  } catch (e) {
-    showToast(e.message || 'Scan failed', false);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = prev;
-  }
-}
-$('btnForceRefresh').onclick = forceRefreshScan;
-$('modalClose').onclick = () => $('contractModal').classList.add('hidden');
-$('contractModal').onclick = (e) => { if (e.target.id==='contractModal') $('contractModal').classList.add('hidden'); };
-$('btnExport').onclick = () => {
-  const raw = localStorage.getItem(LS_POS_KEY) || '[]';
-  const blob = new Blob([raw], {type:'application/json'});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'lp-alpha-positions.json';
-  a.click();
-};
-$('btnImport').onclick = () => $('importFile').click();
-$('importFile').onchange = async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  const text = await f.text();
-  localStorage.setItem(LS_POS_KEY, text);
-  const arr = JSON.parse(text);
-  for (const row of arr) {
-    if (!row.id) {
-      await fetch('/api/positions', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(row) });
-    }
-  }
-  loadPositions();
-};
-setInterval(() => { tickCountdown(); }, 1000);
-function syncPortfolioBar() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(LS_PF) || '{}');
-    if (saved.total) $('pfTotal').value = saved.total;
-    if (saved.deployed != null) $('pfDeployed').value = saved.deployed;
-  } catch { /* noop */ }
-  const total = +$('pfTotal').value || 0;
-  const deployed = +$('pfDeployed').value || 0;
-  const free = Math.max(0, total - deployed);
-  $('pfFree').textContent = `Free reserve $${free.toFixed(0)} (${total? (free/total*100).toFixed(1):0}%)`;
-  if ($('calcPort')) $('calcPort').value = total;
-  if ($('calcFree')) $('calcFree').value = free;
-  localStorage.setItem(LS_PF, JSON.stringify({ total, deployed }));
-}
-$('pfTotal').onchange = syncPortfolioBar;
-$('pfDeployed').onchange = syncPortfolioBar;
-syncPortfolioBar();
-document.querySelectorAll('.range-preset').forEach(btn => btn.onclick = () => {
-  applyBand(+btn.dataset.band);
-  previewSim();
-});
-['calcSpot','calcLp','calcPa','calcPb'].forEach(id => {
-  const el = $(id);
-  if (el) el.addEventListener('input', previewSim);
-});
-$('btnCalc').onclick = runCalc;
-$('btnSave').onclick = savePosition;
-$('btnPosRefresh').onclick = loadPositions;
-
-$('rtlToggle').onclick = () => {
-  const html = document.documentElement;
-  const rtl = html.getAttribute('dir') === 'rtl';
-  html.setAttribute('dir', rtl ? 'ltr' : 'rtl');
-  document.body.classList.toggle('rtl', !rtl);
-};
-checkHealth();
-loadScanner();
-</script>
+  <script src="/static/app.js"></script>
 </body>
 </html>
