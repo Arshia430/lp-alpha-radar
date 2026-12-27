@@ -223,13 +223,13 @@ def apply_short_hedge(
         max_high = max(max_high, high)
         if high >= liq > 0:
             liquidated = True
-        # Re-size short to current LP delta using the same liquidity.
-        short_units = volatile_units_at_price(liquidity, price, p_lower, p_upper, volatile_is_token0)
+        # Apply the day's price move to the short held during the move, then resize.
         hedge_pnl += -short_units * (price - prev) * (b if volatile_is_token0 else a)
         rate = fund_by_day.get(day)
         if rate is not None:
             notional = short_units * price * (b if volatile_is_token0 else a)
             funding_pnl += notional * rate
+        short_units = volatile_units_at_price(liquidity, price, p_lower, p_upper, volatile_is_token0)
         path.append({"t": ts, "price": price, "short_units": short_units, "hedge_pnl": hedge_pnl})
         prev = price
     open_close_fees = abs(short_units) * entry * fee_rate * 2.0 * (px1 if volatile_is_token0 else px0)

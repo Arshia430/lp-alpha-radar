@@ -36,7 +36,16 @@ class RedactAddressFilter(logging.Filter):
 
 def install_privacy_logging() -> None:
     filt = RedactAddressFilter()
-    for name in ("", "uvicorn", "uvicorn.access", "uvicorn.error", "lp_alpha", "lp_alpha.http"):
+    for name in (
+        "",
+        "uvicorn",
+        "uvicorn.access",
+        "uvicorn.error",
+        "lp_alpha",
+        "lp_alpha.http",
+        "httpx",
+        "httpcore",
+    ):
         logging.getLogger(name).addFilter(filt)
 
 

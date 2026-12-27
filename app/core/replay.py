@@ -251,6 +251,10 @@ async def _fetch_backtest(
         "rollingStepDays": 1 if days == 7 else (3 if days == 30 else 7),
     }
     url = "https://api.vfat.io/v4/strategy-backtest?" + urlencode(args)
+    from app.clients.rate_limit import cooldown_remaining, note_rate_limit
+
+    if cooldown_remaining(url) > 0:
+        return None, "HTTP 429 cooldown for VFAT backtest"
     try:
         client = await get_client()
         resp = await client.get(url, timeout=_TIMEOUT_S)
@@ -269,12 +273,8 @@ async def _fetch_backtest(
                 return await _fetch_backtest(chain_id, pool, variants[0], days, n, retried=True)
             return None, msg
         if resp.status_code == 429:
-            wait = 2.0
-            ra = resp.headers.get("Retry-After")
-            if ra and str(ra).isdigit():
-                wait = min(20.0, float(ra))
-            await asyncio.sleep(wait)
-            resp = await client.get(url, timeout=_TIMEOUT_S)
+            note_rate_limit(url, resp.headers.get("Retry-After"))
+            return None, "HTTP 429 for VFAT backtest"
         if resp.status_code >= 400:
             return None, f"HTTP {resp.status_code} for {url}"
         data = resp.json()

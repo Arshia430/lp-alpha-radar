@@ -143,10 +143,9 @@ def shock_scenarios(
             daily_yield_usd=float(sim["daily_yield_usd"]),
             days=30,
             il_usd=il,
-            gas_usd=float(costs["gas_usd"]),
-            swap_usd=float(costs["swap_usd"]),
             hodl_profit_usd=hodl,
         )
+        _ = costs
         rows.append(
             {
                 "id": key,

@@ -238,7 +238,11 @@ def attach_performance(rows: list[dict[str, Any]], performance_rows: list[dict[s
             if row.get("token_id") and str(perf.get("tokenId") or "") == str(row.get("token_id")):
                 match = perf
                 break
-            if row.get("pool_address") and str(perf.get("poolAddress") or "").lower() == str(row.get("pool_address") or "").lower():
+            if (
+                not row.get("token_id")
+                and row.get("pool_address")
+                and str(perf.get("poolAddress") or "").lower() == str(row.get("pool_address") or "").lower()
+            ):
                 match = perf
                 break
         if not match:
@@ -316,13 +320,26 @@ async def _closed_burns(chain_id: int, wallet: str) -> tuple[list[dict[str, Any]
     return closed, None
 
 
+_IMPORT_LOCK = None
+
+
 async def import_wallet(address: str, chains: list[int] | None = None) -> dict[str, Any]:
+    import asyncio
+
+    global _IMPORT_LOCK
+    if _IMPORT_LOCK is None:
+        _IMPORT_LOCK = asyncio.Lock()
+    async with _IMPORT_LOCK:
+        return await _import_wallet(address, chains)
+
+
+async def _import_wallet(address: str, chains: list[int] | None = None) -> dict[str, Any]:
     wallet = (address or "").strip()
     if not is_valid_evm_address(wallet):
         return {"ok": False, "error": "Enter a public 0x wallet address", "providers": PROVIDERS}
     wanted = set(chains or list(CHAIN_META))
     wanted = {c for c in wanted if c in CHAIN_META}
-    fp = address_fingerprint(wallet)
+    fp = address_fingerprint(wallet) + ":" + ",".join(str(c) for c in sorted(wanted))
     cached = _CACHE.get(fp)
     now = time.time()
     if cached and cached[0] > now:
@@ -388,6 +405,15 @@ async def import_wallet(address: str, chains: list[int] | None = None) -> dict[s
                     "missing": ["gas"] if _num(perf.get("totalPnlUsd")) is not None else ["pnl"],
                 }
             )
+    deduped: list[dict[str, Any]] = []
+    seen_closed: set[str] = set()
+    for row in closed:
+        key = f"{row.get('chain_id')}:{row.get('token_id') or row.get('pair')}"
+        if key in seen_closed:
+            continue
+        seen_closed.add(key)
+        deduped.append(row)
+    closed = deduped
 
     result = {
         "ok": True,

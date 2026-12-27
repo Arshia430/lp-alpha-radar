@@ -163,9 +163,12 @@ async def _one_window(
     pool_meta: dict[str, Any] | None,
     apr_already_concentrated: bool,
 ) -> dict[str, Any]:
-    width = width_pct_for_replay(p_now, float(suggestion["p_lower"]), float(suggestion["p_upper"]))
+    lower = float(suggestion["p_lower"])
+    upper = float(suggestion["p_upper"])
+    width = width_pct_for_replay(p_now, lower, upper)
+    asymmetric = p_now > 0 and abs((p_now - lower) - (upper - p_now)) / p_now > 0.02
     vfat = None
-    if pool_address:
+    if pool_address and not asymmetric:
         vfat = await run_replay(
             chain=chain,
             pool_address=pool_address,

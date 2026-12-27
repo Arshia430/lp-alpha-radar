@@ -138,6 +138,15 @@ function poolSpot(p) {
   return null;
 }
 
+function poolFeeApr(position) {
+  const match = pools.find((p) =>
+    (position.pool_address && p.pool_address && p.pool_address.toLowerCase() === String(position.pool_address).toLowerCase())
+    || (p.name === position.name && p.chain === position.chain)
+  );
+  const apr = Number(match?.net_apr ?? match?.real_fee_apr ?? match?.fee_apr);
+  return Number.isFinite(apr) && apr > 0 ? apr : 0;
+}
+
 function quoteLabel(p, price) {
   const t0 = p.token0_symbol || p.token0 || "token0";
   const t1 = p.token1_symbol || p.token1 || "token1";
@@ -332,6 +341,7 @@ async function runHedgeReplay() {
       days: 30,
       venue,
       ticker: selectedPool.hedge?.ticker || selectedPool.token0_symbol || "ETH",
+      volatile_is_token0: selectedPool.volatile_token0 !== false,
       apr_already_concentrated: !!selectedPool.apr_already_concentrated,
     }),
   });
@@ -441,8 +451,9 @@ async function loadPositions() {
           p_lower: p.p_lower,
           p_upper: p.p_upper,
           capital_usd: p.lp_capital_usd,
-          fee_apr: 20,
+          fee_apr: poolFeeApr(p),
           chain: p.chain,
+          apr_already_concentrated: true,
         }),
       }).then((res) => res.json()).then((adv) => {
         const box = $("advice-" + p.id);

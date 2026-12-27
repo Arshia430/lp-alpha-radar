@@ -203,7 +203,6 @@ async def publish_ntfy(title: str, body: str, severity: str = "default") -> bool
 
 
 async def evaluate_once(*, send: bool = True) -> dict[str, Any]:
-    restore_positions_if_empty()
     rows = database.list_positions()
     cooldown = ntfy_config()["cooldown_sec"]
     fired: list[dict[str, Any]] = []
@@ -222,8 +221,6 @@ async def evaluate_once(*, send: bool = True) -> dict[str, Any]:
                 sent = await publish_ntfy(alert["title"], alert["body"], alert["severity"])
                 if sent:
                     mark_sent(alert["key"])
-            elif not send:
-                mark_sent(alert["key"])
             fired.append({**alert, "sent": sent})
     snapshot_positions()
     return {"checked": len(rows), "fired": fired, "ntfy": ntfy_config()}

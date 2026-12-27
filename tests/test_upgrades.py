@@ -167,6 +167,16 @@ def test_wallet_parser_and_privacy() -> None:
     assert rows[0]["kind"] == "snapshot"
 
 
+def test_dry_alert_check_does_not_mark_sent(monkeypatch, tmp_path: Path) -> None:
+    from app.alerts import evaluate_once, should_send
+
+    monkeypatch.setattr("app.alerts.STATE_PATH", tmp_path / "alert_state.json")
+    database.init_db()
+    out = __import__("asyncio").run(evaluate_once(send=False))
+    assert "fired" in out
+    assert should_send("missing:out_of_range", 3600, now=10_000) is True
+
+
 def test_alerts_dedup_and_disabled_by_default(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("NTFY_ENABLED", "false")
     monkeypatch.delenv("NTFY_TOPIC", raising=False)

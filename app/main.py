@@ -545,6 +545,8 @@ async def api_range_compare(body: RangeCompareBody) -> dict[str, Any]:
     from app.core.quote import pair_quote, route_aprs
 
     pool = body.pool or {}
+    if len(body.suggestions) > 6:
+        raise HTTPException(status_code=400, detail="Compare at most 6 ranges")
     token0 = str(pool.get("token0_address") or "")
     token1 = str(pool.get("token1_address") or "")
     history, _ = await load_price_history(str(pool.get("chain") or ""), token0, token1, 30)
