@@ -122,6 +122,7 @@ def shock_scenarios(
     quoted_lower: float | None,
     quoted_upper: float | None,
     volatile_is_token0: bool = True,
+    quote_label: str = "pair price",
 ) -> dict[str, Any]:
     sim = simulate_range(
         capital_usd,
@@ -136,10 +137,10 @@ def shock_scenarios(
     costs = estimate_move_cost(chain, capital_usd, fee_tier)
     rows = []
     for key, ratio, label in (
-        ("m10", 0.90, "Price −10%"),
-        ("m20", 0.80, "Price −20%"),
-        ("p20", 1.20, "Price +20%"),
-        ("p50", 1.50, "Price +50%"),
+        ("m10", 0.90, f"{quote_label} −10%"),
+        ("m20", 0.80, f"{quote_label} −20%"),
+        ("p20", 1.20, f"{quote_label} +20%"),
+        ("p50", 1.50, f"{quote_label} +50%"),
     ):
         il = capital_usd * concentrated_il_pct(p_now, p_now * ratio, p_lower, p_upper)
         # Pair price is token1 per token0. A pair-price drop raises the token1 USD price.
@@ -168,7 +169,7 @@ def shock_scenarios(
         )
     return {
         "label": "Price-shock scenarios",
-        "note": "These are hypothetical price moves, not the last 30 days and not actual profit.",
+        "note": f"These shocks move the quoted price, {quote_label}. They are not the last 30 days and not actual profit.",
         "rows": rows,
         "simulation": sim,
     }

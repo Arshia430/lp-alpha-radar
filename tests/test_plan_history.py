@@ -189,6 +189,7 @@ def test_shock_scenarios_are_separate_from_history() -> None:
     assert out["label"] == "Price-shock scenarios"
     assert any(row["id"] == "m10" for row in out["rows"])
     assert "not the last 30 days" in out["note"]
+    assert "pair price" in out["note"]
     reversed_pair = shock_scenarios(
         capital_usd=1000,
         fee_apr=20,

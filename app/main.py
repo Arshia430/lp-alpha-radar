@@ -532,6 +532,7 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         quoted_lower=quoted_lo,
         quoted_upper=quoted_hi,
         volatile_is_token0=bool(pool.get("volatile_token0", True)),
+        quote_label=str(quote.get("label") or "pair price"),
     )
     return {
         "p_now": p_now,
