@@ -342,7 +342,7 @@ async def scan_all_with_status(
     gt_task = geckoterminal.scan_geckoterminal(
         volume_only=True,
         max_networks=(2 if verify_gate else 3) if fast else geckoterminal._MAX_GECKO_NETWORKS,
-        skip_network_discovery=fast or verify_gate,
+        skip_network_discovery=True,
     )
     ll_task = (
         _empty_defillama()

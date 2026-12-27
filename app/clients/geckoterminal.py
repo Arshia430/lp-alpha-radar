@@ -19,8 +19,9 @@ from app.core.validators import is_valid_evm_address, is_valid_pool_contract, is
 
 _SEM = asyncio.Semaphore(1)
 _DELAY = 2.0
-_GECKO_RETRIES = 2
-_MAX_GECKO_NETWORKS = 8
+_GECKO_RETRIES = 1
+_MAX_GECKO_NETWORKS = 4
+_LAST_GOOD: list[dict[str, Any]] = []
 INCLUDE = "include=base_token,quote_token,dex"
 
 PINNED_NETWORKS: tuple[str, ...] = ("base", "hyperevm", "monad")
@@ -303,19 +304,25 @@ async def scan_geckoterminal(
     skip_network_discovery: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     global _last_scan_error, _last_scan_count
-    if networks is None and skip_network_discovery:
+    if networks is None:
+        # Skip the extra /networks discovery call; it spends quota before pool reads.
         nets = list(GECKO_NETWORK_PRIORITY)[:max_networks]
-    elif networks is None:
-        nets = await pick_scan_networks(max_n=max_networks)
     else:
-        live = set(await fetch_live_network_ids())
-        nets = [n for n in networks if n in live][:max_networks]
+        nets = list(networks)[:max_networks]
+    _ = skip_network_discovery
     if not nets:
         nets = list(GECKO_NETWORK_PRIORITY)[:max_networks]
     results: list[Any] = []
+    rate_limited = False
     for n in nets:
-        results.append(await _fetch_network_payload(n, False))
-        if not volume_only:
+        if rate_limited:
+            results.append({"error": "skipped after GeckoTerminal 429", "data": [], "included": []})
+            continue
+        payload = await _fetch_network_payload(n, False)
+        results.append(payload)
+        if isinstance(payload, dict) and "429" in str(payload.get("error") or ""):
+            rate_limited = True
+        if not volume_only and not rate_limited:
             results.append(await _fetch_network_payload(n, True))
     pools_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     errors: list[str] = []
@@ -344,13 +351,30 @@ async def scan_geckoterminal(
 
     for idx, n in enumerate(nets):
         _ingest_batch(n, results[idx])
-    for network, dex_slug in GECKO_PRIORITY_DEXES:
-        batch = await _fetch_dex_payload(network, dex_slug)
-        if isinstance(batch, dict) and batch.get("error") and "404" in str(batch.get("error")):
-            continue
-        _ingest_batch(network, batch)
+    if not rate_limited:
+        for network, dex_slug in GECKO_PRIORITY_DEXES:
+            if network not in nets:
+                continue
+            batch = await _fetch_dex_payload(network, dex_slug)
+            if isinstance(batch, dict) and batch.get("error") and "404" in str(batch.get("error")):
+                continue
+            if isinstance(batch, dict) and "429" in str(batch.get("error") or ""):
+                errors.append(str(batch.get("error")))
+                break
+            _ingest_batch(network, batch)
 
     pools = list(pools_by_key.values())
+    global _LAST_GOOD
+    if pools:
+        _LAST_GOOD = [dict(p) for p in pools]
+    elif _LAST_GOOD:
+        pools = []
+        for row in _LAST_GOOD:
+            item = dict(row)
+            item["stale"] = True
+            item["stale_source"] = "geckoterminal"
+            pools.append(item)
+        errors.append("using stale GeckoTerminal snapshot")
     _last_scan_count = len(pools)
     if errors and pools:
         _last_scan_error = "partial: " + "; ".join(errors[:6])

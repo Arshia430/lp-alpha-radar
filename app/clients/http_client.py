@@ -17,6 +17,15 @@ def _safe_url(url: str) -> str:
 
     return redact_text(url)
 
+
+def _cooldown_error(url: str) -> str | None:
+    from app.clients.rate_limit import cooldown_remaining, host_of
+
+    left = cooldown_remaining(url)
+    if left <= 0:
+        return None
+    return f"HTTP 429 cooldown {int(left)}s for {host_of(url)}"
+
 _client: httpx.AsyncClient | None = None
 _lock = asyncio.Lock()
 
@@ -60,25 +69,31 @@ async def safe_get_json_detail(
     backoff_s: float = 1.5,
     timeout_s: float = 25.0,
 ) -> tuple[Any | None, str | None]:
+    cooling = _cooldown_error(url)
+    if cooling:
+        return None, cooling
     last_msg: str | None = None
     for attempt in range(max(1, retries)):
         try:
             client = await get_client()
             r = await client.get(url, timeout=httpx.Timeout(timeout_s, connect=10.0))
-            if r.status_code == 429 and attempt + 1 < retries:
-                wait = backoff_s * (2**attempt)
-                ra = r.headers.get("Retry-After")
-                if ra and str(ra).isdigit():
-                    wait = max(wait, float(ra))
-                await asyncio.sleep(wait)
-                continue
+            if r.status_code == 429:
+                from app.clients.rate_limit import note_rate_limit
+
+                note_rate_limit(url, r.headers.get("Retry-After"))
+                last_msg = f"HTTP 429 for {_safe_url(url)}"
+                logger.warning(last_msg)
+                return None, last_msg
             r.raise_for_status()
             return r.json(), None
         except httpx.HTTPStatusError as exc:
             last_msg = f"HTTP {exc.response.status_code} for {_safe_url(url)}"
-            if exc.response.status_code == 429 and attempt + 1 < retries:
-                await asyncio.sleep(backoff_s * (2**attempt))
-                continue
+            if exc.response.status_code == 429:
+                from app.clients.rate_limit import note_rate_limit
+
+                note_rate_limit(url, exc.response.headers.get("Retry-After"))
+                logger.warning(last_msg)
+                return None, last_msg
             logger.warning(last_msg)
             return None, last_msg
         except Exception as exc:

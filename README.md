@@ -69,6 +69,7 @@ Or connect the repo in Render; it will read `render.yaml` automatically.
 ## Features
 
 - Background scan cache: GeckoTerminal + DefiLlama + VFAT + Lighter + Hyperliquid
+- Scan traffic is capped: one VFAT opportunities page per chain, fewer Gecko networks, no heavy `/v4/farms` fallback after HTTP 429, and recent good data kept marked stale
 - Direct LP fee APR and staked gauge APR stay on separate routes
 - VFAT price bands converted from tick offsets; CLMM range simulator uses concentrated IL
 - Optional quality filter for stale, new, thin, estimated-fee, and APR-spike pools

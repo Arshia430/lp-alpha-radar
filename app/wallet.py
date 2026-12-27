@@ -171,7 +171,10 @@ def _range_from_nft(nft: dict[str, Any], tokens: list[dict[str, Any]]) -> dict[s
         return {}
     if upper < lower:
         lower, upper = upper, lower
-    return {"p_lower": lower, "p_upper": upper}
+    full_range = int(nft.get("tickLow") or 0) <= -887000 or int(nft.get("tickUp") or 0) >= 887000
+    if full_range or lower <= 0 or upper / max(lower, 1e-18) > 1e6:
+        return {"full_range": True}
+    return {"p_lower": lower, "p_upper": upper, "full_range": False}
 
 
 def parse_open_positions(portfolio: dict[str, Any], chains: set[int]) -> list[dict[str, Any]]:
@@ -215,6 +218,7 @@ def parse_open_positions(portfolio: dict[str, Any], chains: set[int]) -> list[di
                 "current_value_usd": None if current is None else round(current, 2),
                 "p_lower": rng.get("p_lower"),
                 "p_upper": rng.get("p_upper"),
+                "full_range": bool(rng.get("full_range")),
                 "tick": item.get("tick"),
                 "realized_profit_usd": None,
                 "realized_note": "Cost basis is missing until VFAT performance or a complete mint-to-now history is available.",

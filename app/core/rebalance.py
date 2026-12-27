@@ -47,7 +47,7 @@ def advise_rebalance(
     new_lower: float,
     new_upper: float,
     fee_tier: float | None = None,
-    apr_already_concentrated: bool = False,
+    apr_already_concentrated: bool = True,
     days_horizon: int = 14,
 ) -> dict[str, Any]:
     status = range_status(p_now, p_lower, p_upper)

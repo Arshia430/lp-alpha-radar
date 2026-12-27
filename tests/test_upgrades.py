@@ -143,7 +143,7 @@ def test_wallet_parser_and_privacy() -> None:
                             {"token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "amount": "1500000"},
                         ],
                     },
-                    "nft": {"id": "1", "tickLow": -1000, "tickUp": 1000, "poolAddress": "0x1111111111111111111111111111111111111111"},
+                    "nft": {"id": "1", "tickLow": -2000, "tickUp": 2000, "poolAddress": "0x1111111111111111111111111111111111111111"},
                 }
             ]
         },

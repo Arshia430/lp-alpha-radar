@@ -121,7 +121,10 @@ async function loadScanner() {
     pools = j.pools || [];
     scanMeta = j;
     updateChains();
-    $("scanStatus").textContent = `${pools.length} pools · updated ${j.last_updated_utc || "—"}`;
+    const stale = Object.entries(j.source_status || {})
+      .filter(([, row]) => String(row.error || "").toLowerCase().includes("stale") || String(row.error || "").includes("429"))
+      .map(([name]) => name);
+    $("scanStatus").textContent = `${pools.length} pools · updated ${j.last_updated_utc || "—"}${stale.length ? " · stale/partial: " + stale.join(", ") : ""}`;
     renderPools();
   } catch (e) {
     $("scanStatus").textContent = "Scan failed: " + e.message;
@@ -268,8 +271,8 @@ async function compareHistory() {
   $("compareBox").innerHTML = (j.comparisons || []).map((row) => {
     const w30 = row.windows?.["30"] || {};
     const w90 = row.windows?.["90"] || {};
-    const line = (w) => `${esc(w.kind || w.status || "missing")} · PnL ${money(w.pnl_usd)} · fees ${money(w.fees_usd)} · in range ${pct(w.time_in_range_pct)} · ${w.verified ? "verified" : "unverified"}`;
-    return `<div style="margin-top:8px"><b>${esc(row.label)}</b><div>30d: ${line(w30)}</div><div>90d: ${line(w90)}</div><div class="muted">${esc(w30.reason || w90.reason || "")}</div></div>`;
+    const line = (w) => `${esc(w.kind || w.status || "missing")} · net ${money(w.pnl_usd)} · fees ${money(w.fees_usd)} · inventory ${money(w.price_change_usd)} · in range ${pct(w.time_in_range_pct)} · ${w.verified ? "verified" : "unverified"}`;
+    return `<div style="margin-top:8px"><b>${esc(row.label)}</b><div>30d: ${line(w30)}</div><div>90d: ${line(w90)}</div><div class="muted">${esc(w30.reason || w90.reason || "Inventory includes token USD price moves, not only impermanent loss.")}</div></div>`;
   }).join("") || "No comparison returned.";
 }
 
@@ -443,7 +446,7 @@ async function importWallet() {
       <div>Current value ${money(p.current_value_usd)}</div>
       <div>Unclaimed fees ${money(p.unclaimed_fees_usd)} · rewards ${money(p.rewards_usd)}</div>
       <div>Provider PnL ${money(p.provider_pnl_usd)} · realized ${money(p.realized_profit_usd)}</div>
-      ${p.p_lower && p.p_upper ? rangeVisual(((p.p_lower + p.p_upper) / 2), p.p_lower, p.p_upper) : ""}
+      ${p.full_range ? '<div class="muted">Full range</div>' : (p.p_lower && p.p_upper ? `<div class="muted">Range ${Number(p.p_lower).toPrecision(6)} – ${Number(p.p_upper).toPrecision(6)}</div>` : "")}
       <div class="muted">${esc(p.realized_note || "")}</div>
       ${(p.missing || []).length ? `<div class="muted">Missing: ${esc(p.missing.join(", "))}</div>` : ""}
     </div>`).join("");
