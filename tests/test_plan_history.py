@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from app.core.plan_result import historical_profit_card, shock_scenarios
 from app.core.quote import pair_quote, route_aprs
+from app.core.ranges import _one_window
 
 
 def test_usdc_mrnac_quote_is_not_token0_usd() -> None:
@@ -85,6 +88,35 @@ def test_historical_card_compares_same_window_and_does_not_double_count() -> Non
     assert missing["headline"] is None
 
 
+def test_history_window_uses_the_displayed_bounds() -> None:
+    history = [
+        ("2026-01-01", 1.0, 200.0),
+        ("2026-01-02", 1.0, 210.0),
+        ("2026-01-03", 1.0, 190.0),
+        ("2026-01-04", 1.0, 205.0),
+    ]
+    window = asyncio.run(
+        _one_window(
+            chain="base",
+            pool_address="0x" + "11" * 20,
+            days=30,
+            suggestion={"p_lower": 0.004, "p_upper": 0.006},
+            p_now=0.005,
+            capital_usd=1000,
+            fee_apr=20,
+            reward_apr=0,
+            history=history,
+            hist_err=None,
+            pool_meta={},
+            apr_already_concentrated=True,
+        )
+    )
+    assert window["source"] == "daily_prices"
+    assert window["range_lower"] == 0.004
+    assert window["range_upper"] == 0.006
+    assert window["verified"] is False
+
+
 def test_shock_scenarios_are_separate_from_history() -> None:
     out = shock_scenarios(
         capital_usd=1000,
@@ -101,3 +133,19 @@ def test_shock_scenarios_are_separate_from_history() -> None:
     assert out["label"] == "Price-shock scenarios"
     assert any(row["id"] == "m10" for row in out["rows"])
     assert "not the last 30 days" in out["note"]
+    reversed_pair = shock_scenarios(
+        capital_usd=1000,
+        fee_apr=20,
+        p_now=0.004,
+        p_lower=0.003,
+        p_upper=0.005,
+        chain="base",
+        fee_tier=0.003,
+        apr_already_concentrated=True,
+        quoted_lower=None,
+        quoted_upper=None,
+        volatile_is_token0=False,
+    )
+    drop = next(row for row in reversed_pair["rows"] if row["id"] == "m10")
+    # Pair price −10% raises the token1 price, so holding gains rather than losing $50.
+    assert drop["hodl_profit_usd"] > 0

@@ -165,10 +165,25 @@ async def _one_window(
 ) -> dict[str, Any]:
     lower = float(suggestion["p_lower"])
     upper = float(suggestion["p_upper"])
+    # VFAT backtests a centered tick width, not these absolute bounds.
+    # Use the displayed lower and upper prices whenever daily history exists.
+    if history:
+        local = replay_daily_range(
+            history,
+            p_lower=lower,
+            p_upper=upper,
+            capital_usd=capital_usd,
+            fee_apr=fee_apr,
+            reward_apr=reward_apr,
+            apr_already_concentrated=apr_already_concentrated,
+        )
+        local["source"] = "daily_prices"
+        local["range_lower"] = lower
+        local["range_upper"] = upper
+        return local
     width = width_pct_for_replay(p_now, lower, upper)
-    asymmetric = p_now > 0 and abs((p_now - lower) - (upper - p_now)) / p_now > 0.02
     vfat = None
-    if pool_address and not asymmetric:
+    if pool_address:
         vfat = await run_replay(
             chain=chain,
             pool_address=pool_address,
@@ -178,6 +193,7 @@ async def _one_window(
             pool_meta=pool_meta,
         )
     if vfat and vfat.get("status") in ("verified", "unverified") and vfat.get("pnl_usd") is not None:
+        vfat = {**vfat, "verified": False, "status": "unverified"}
         scale = capital_usd / 1000.0
         fees = None if vfat.get("fees_usd") is None else float(vfat["fees_usd"]) * scale
         rewards = None if vfat.get("emissions_usd") is None else float(vfat["emissions_usd"]) * scale
@@ -192,7 +208,7 @@ async def _one_window(
             "kind": "historical",
             "status": vfat.get("status"),
             "verified": bool(vfat.get("verified")),
-            "reason": vfat.get("reason"),
+            "reason": (vfat.get("reason") or "") + "; VFAT width is centered and is not the displayed absolute range",
             "days": days,
             "fees_usd": None if fees is None else round(fees, 2),
             "rewards_usd": None if rewards is None else round(rewards, 2),

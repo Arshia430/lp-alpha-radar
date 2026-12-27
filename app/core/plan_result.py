@@ -117,6 +117,7 @@ def shock_scenarios(
     apr_already_concentrated: bool,
     quoted_lower: float | None,
     quoted_upper: float | None,
+    volatile_is_token0: bool = True,
 ) -> dict[str, Any]:
     sim = simulate_range(
         capital_usd,
@@ -137,7 +138,11 @@ def shock_scenarios(
         ("p50", 1.50, "Price +50%"),
     ):
         il = capital_usd * concentrated_il_pct(p_now, p_now * ratio, p_lower, p_upper)
-        hodl = capital_usd * (0.5 * ratio + 0.5) - capital_usd
+        # Pair price is token1 per token0. A pair-price drop raises the token1 USD price.
+        if volatile_is_token0:
+            hodl = capital_usd * (0.5 * ratio + 0.5) - capital_usd
+        else:
+            hodl = capital_usd * (0.5 + 0.5 / ratio) - capital_usd
         est = estimate_plan_profit(
             capital_usd=capital_usd,
             daily_yield_usd=float(sim["daily_yield_usd"]),

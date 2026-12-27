@@ -252,7 +252,9 @@ async function runPlan() {
     });
     const j = await r.json();
     if (!r.ok) throw new Error(j.detail || "plan failed");
+    const selected = plan?.selected_range || null;
     plan = j;
+    if (selected) plan.selected_range = selected;
     if ($("planQuote") && j.quote?.display) $("planQuote").textContent = j.quote.display;
     const rec = j.recommended;
     $("calcPa").value = rec.p_lower;
@@ -398,10 +400,10 @@ async function savePosition() {
     current_short_units: j.snapshot?.short_units || 0,
     hedge_ticker: j.hedge?.ticker || "",
     base_ticker: j.hedge?.ticker || "",
-    quote_ticker: selectedPool.pair_type === "volatile_volatile" ? "ETH" : "USD",
+    quote_ticker: `${selectedPool.token1_symbol || selectedPool.token1 || "TOKEN1"}/${selectedPool.token0_symbol || selectedPool.token0 || "TOKEN0"}`,
     hedge_venue: j.hedge?.venue || "",
     leverage: 10,
-    entry_price: body.p_now,
+    entry_price: Number(selectedPool.hedge?.mark_px || body.p_now),
     portfolio_total_usd: body.portfolio_total_usd,
     pool_address: selectedPool.pool_address || "",
   };

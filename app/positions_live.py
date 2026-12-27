@@ -18,7 +18,7 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     hedge = await perps.get_mark_funding(str(base_ticker))
     base_mark = float(hedge.get("mark_px") or row.get("entry_price") or 0)
     quote_mark = 1.0
-    if mode == "volatile_volatile" and quote_ticker != "USD":
+    if mode == "volatile_volatile" and quote_ticker != "USD" and "/" not in quote_ticker:
         q = await perps.get_mark_funding(str(quote_ticker))
         quote_mark = float(q.get("mark_px") or 0)
         p_now = live_ratio_price(base_mark, quote_mark, float(row.get("entry_price") or 0))
@@ -26,6 +26,33 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     else:
         p_now = base_mark
         pricing_mode = "usd"
+    quote_ticker = str(row.get("quote_ticker") or "")
+    if "/" in quote_ticker and row.get("pool_address"):
+        from app.cache import get_cached_pools
+        from app.core.quote import pair_quote
+
+        pool = next(
+            (
+                p
+                for p in get_cached_pools()
+                if str(p.get("pool_address") or "").lower() == str(row.get("pool_address") or "").lower()
+            ),
+            None,
+        )
+        quote = pair_quote(pool or {})
+        if (not quote.get("available")) and pool and pool.get("token0_address") and pool.get("token1_address"):
+            from app.core.ranges import load_price_history
+
+            history, _ = await load_price_history(
+                str(pool.get("chain") or row.get("chain") or ""),
+                str(pool.get("token0_address")),
+                str(pool.get("token1_address")),
+                7,
+            )
+            quote = pair_quote(pool, history)
+        if quote.get("available") and quote.get("price"):
+            p_now = float(quote["price"])
+            pricing_mode = "pair"
     inputs = V3PositionInputs(
         lp_value_usd=float(row["lp_capital_usd"]),
         p_now=p_now,
@@ -38,6 +65,8 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     snap = v3_math.compute_hedge_snapshot(
         inputs, float(row.get("current_short_units") or 0), float(row.get("leverage") or 10)
     )
+    hedge_mark = base_mark if pricing_mode == "pair" else p_now
+    liquidation_price = v3_math.short_liquidation_price(hedge_mark, float(row.get("leverage") or 10))
     target = float(snap.short_units)
     current = float(row.get("current_short_units") or 0)
     delta = target - current
@@ -72,6 +101,7 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     return {
         **row,
         "mark_px": p_now,
+        "liquidation_price": liquidation_price,
         "base_mark": base_mark,
         "quote_mark": quote_mark,
         "pricing_mode": pricing_mode,
