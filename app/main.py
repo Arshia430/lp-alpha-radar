@@ -24,6 +24,7 @@ from app.config import ISOLATED_LEVERAGE
 from app.core import v3_math
 from app.core.pool_intel import infer_quote_ticker
 from app.core.calculator import simulate_range
+from app.core.replay import run_replay
 from app.core.risk_engine import PortfolioState, TradeProposal, evaluate_go_no_go, max_allowed_usd
 from app.core.v3_math import V3PositionInputs
 from app.positions_live import enrich_position
@@ -205,7 +206,21 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
     )
     verdict = evaluate_go_no_go(state, proposal)
     apr = float(pool.get("total_real_apr") or pool.get("effective_apr") or pool.get("fee_apr") or 0)
-    sim = simulate_range(body.lp_capital_usd, apr, p_now, body.p_a, body.p_b)
+    quoted_lo = quoted_hi = None
+    spot = p_now or 1.0
+    if pool.get("apr_band_min_pct") is not None and pool.get("apr_band_max_pct") is not None:
+        quoted_lo = spot * (1.0 + float(pool["apr_band_min_pct"]) / 100.0)
+        quoted_hi = spot * (1.0 + float(pool["apr_band_max_pct"]) / 100.0)
+    sim = simulate_range(
+        body.lp_capital_usd,
+        apr,
+        p_now,
+        body.p_a,
+        body.p_b,
+        apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
+        quoted_lower=quoted_lo,
+        quoted_upper=quoted_hi,
+    )
     return {
         "verdict": verdict.decision,
         "violations": verdict.violations,
@@ -236,6 +251,60 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
         "simulation": sim,
         "max_allowed_usd": round(max_allowed_usd(state), 2),
     }
+
+
+class SimulateBody(BaseModel):
+    capital_usd: float = 10_000.0
+    apr: float = 0.0
+    p_now: float = 1.0
+    p_lower: float = 0.95
+    p_upper: float = 1.05
+    apr_already_concentrated: bool = False
+    quoted_lower: float | None = None
+    quoted_upper: float | None = None
+
+
+class ReplayBody(BaseModel):
+    chain: str
+    pool_address: str
+    days: int = 7
+    farm_type: str | None = None
+    tick_spacing: int | None = None
+    width_pct: float = 20.0
+    pool: dict[str, Any] = Field(default_factory=dict)
+    force: bool = False
+
+
+@app.post("/api/calculator/simulate")
+async def api_simulate(body: SimulateBody) -> dict[str, Any]:
+    if body.p_upper <= body.p_lower or body.p_lower <= 0 or body.capital_usd <= 0:
+        raise HTTPException(status_code=400, detail="Range must have upper > lower, and capital > 0")
+    return simulate_range(
+        body.capital_usd,
+        body.apr,
+        body.p_now,
+        body.p_lower,
+        body.p_upper,
+        apr_already_concentrated=body.apr_already_concentrated,
+        quoted_lower=body.quoted_lower,
+        quoted_upper=body.quoted_upper,
+    )
+
+
+@app.post("/api/replay")
+async def api_replay(body: ReplayBody) -> dict[str, Any]:
+    """Read-only historical LP vs HODL replay. Does not touch wallets or funds."""
+    result = await run_replay(
+        chain=body.chain,
+        pool_address=body.pool_address,
+        days=body.days,
+        farm_type=body.farm_type,
+        tick_spacing=body.tick_spacing,
+        width_pct=body.width_pct,
+        pool_meta=body.pool,
+        force=body.force,
+    )
+    return result
 
 
 @app.get("/api/positions")

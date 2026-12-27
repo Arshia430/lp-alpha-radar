@@ -352,5 +352,10 @@ async def scan_geckoterminal(
 
     pools = list(pools_by_key.values())
     _last_scan_count = len(pools)
-    _last_scan_error = None if pools else ("; ".join(errors) if errors else "no gecko pools")
+    if errors and pools:
+        _last_scan_error = "partial: " + "; ".join(errors[:6])
+    elif errors:
+        _last_scan_error = "; ".join(errors)
+    else:
+        _last_scan_error = None if pools else "no gecko pools"
     return pools, _last_scan_error
