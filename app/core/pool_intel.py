@@ -219,6 +219,19 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Merge two pool dicts. Measured vfat/DefiLlama yields beat a Gecko estimate."""
     if richness_score(b) > richness_score(a):
         a, b = b, a
+    a0 = str(a.get("token0_address") or "").lower()
+    a1 = str(a.get("token1_address") or "").lower()
+    b0 = str(b.get("token0_address") or "").lower()
+    b1 = str(b.get("token1_address") or "").lower()
+    if a0 and a1 and b0 == a1 and b1 == a0:
+        b = dict(b)
+        for left, right in (
+            ("token0_address", "token1_address"),
+            ("token0_symbol", "token1_symbol"),
+            ("token0", "token1"),
+            ("token0_price_usd", "token1_price_usd"),
+        ):
+            b[left], b[right] = b.get(right), b.get(left)
     out = dict(a)
     for k, v in b.items():
         if v is None or v == "" or v == 0:

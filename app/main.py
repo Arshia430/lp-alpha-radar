@@ -185,8 +185,10 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
     quote = pair_quote(pool)
     hedge_px = float(hedge.get("mark_px") or 0)
     p_now = body.p_now or (float(quote["price"]) if quote.get("available") else 0) or hedge_px or 1.0
+    token1_usd = float(quote.get("token1_usd") or 0)
+    quote_units = body.lp_capital_usd / token1_usd if token1_usd > 0 else body.lp_capital_usd
     inputs = V3PositionInputs(
-        lp_value_usd=body.lp_capital_usd,
+        lp_value_usd=quote_units,
         p_now=p_now,
         p_a=body.p_a,
         p_b=body.p_b,
@@ -472,7 +474,7 @@ def _pool_spot(pool: dict[str, Any], fallback: float | None = None) -> float:
 @app.post("/api/plan")
 async def api_plan(body: PlanBody) -> dict[str, Any]:
     from app.core.plan_result import historical_profit_card, run_plan_history, shock_scenarios
-    from app.core.quote import pair_quote, route_aprs
+    from app.core.quote import is_concentrated_liquidity, pair_quote, route_aprs
     from app.core.ranges import load_price_history, suggest_ranges
 
     pool = body.pool or {}
@@ -533,6 +535,9 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         quoted_upper=quoted_hi,
         volatile_is_token0=bool(pool.get("volatile_token0", True)),
         quote_label=str(quote.get("label") or "pair price"),
+        token0_usd=quote.get("token0_usd"),
+        token1_usd=quote.get("token1_usd"),
+        concentrated_liquidity=is_concentrated_liquidity(pool),
     )
     return {
         "p_now": p_now,
@@ -544,8 +549,8 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         "vol_source": suggestion["vol_source"],
         "history_error": hist_err,
         "yield_route": route,
-        "fee_apr_used": fee_apr,
-        "reward_apr_used": reward_apr,
+        "fee_apr_used": window.get("fee_apr_used", fee_apr),
+        "reward_apr_used": window.get("reward_apr_used", reward_apr),
         "history": window,
         "profit": profit,
         "scenarios": scenarios,
@@ -574,7 +579,7 @@ async def api_range_compare(body: RangeCompareBody) -> dict[str, Any]:
         daily = [px0 / px1 for _, px0, px1 in (history or []) if px0 > 0 and px1 > 0]
         suggestions = suggest_ranges(p_now=p_now or 1.0, daily_prices=daily)["suggestions"]
     fee_apr, reward_apr, _route = route_aprs(pool)
-    return await compare_range_history(
+    result = await compare_range_history(
         chain=str(pool.get("chain") or ""),
         pool_address=str(pool.get("pool_address") or ""),
         p_now=p_now,
@@ -587,6 +592,7 @@ async def api_range_compare(body: RangeCompareBody) -> dict[str, Any]:
         pool_meta=pool,
         apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
     )
+    return result
 
 
 @app.post("/api/replay/hedge")
@@ -618,6 +624,7 @@ async def api_hedge_replay(body: HedgeReplayBody) -> dict[str, Any]:
         apr_already_concentrated=bool(pool.get("apr_already_concentrated")) if pool else body.apr_already_concentrated,
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
+        pool_meta=pool,
     )
 
 
@@ -632,7 +639,7 @@ async def api_rebalance_advice(body: RebalanceBody) -> dict[str, Any]:
         p_lower=body.p_lower,
         p_upper=body.p_upper,
         capital_usd=body.capital_usd,
-        fee_apr=body.fee_apr,
+        fee_apr=body.fee_apr + body.reward_apr,
         chain=body.chain,
         new_lower=new_lower,
         new_upper=new_upper,

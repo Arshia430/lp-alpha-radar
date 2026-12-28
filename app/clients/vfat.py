@@ -29,9 +29,9 @@ VFAT_CHAIN_IDS: tuple[int, ...] = (8453, 999, 43114, 42161, 1, 56)
 _MIN_TVL = 50_000.0
 _MIN_TVL_API = 50  # VFAT minTVL is thousands of USD.
 _PAGE_SIZE = 50
-_PAGES_BY_APR = 1
-_PAGES_BY_TVL = 0
-_PER_CHAIN_CAP = 80
+_PAGES_BY_APR = 2
+_PAGES_BY_TVL = 1
+_PER_CHAIN_CAP = 120
 _CHAIN_CONCURRENCY = 2
 _CHAIN_CACHE: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 _CHAIN_CACHE_TTL_S = 20 * 60
@@ -643,7 +643,7 @@ async def _fetch_opportunities_page(
 async def _fetch_chain_opportunities(chain_id: int) -> tuple[list[dict[str, Any]], str | None]:
     kept: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
-    pages = [("apr", p) for p in range(1, _PAGES_BY_APR + 1)] + [("tvl", p) for p in range(1, _PAGES_BY_TVL + 1)]
+    pages = [("tvl", p) for p in range(1, _PAGES_BY_TVL + 1)] + [("apr", p) for p in range(1, _PAGES_BY_APR + 1)]
     if not pages:
         pages = [("apr", 1)]
     for sort_key, page in pages:
@@ -652,7 +652,8 @@ async def _fetch_chain_opportunities(chain_id: int) -> tuple[list[dict[str, Any]
             errors.append(err)
             if not kept:
                 return [], err
-            break
+            # Keep high-TVL rows already fetched and continue the other sort.
+            continue
         for rec in batch:
             key = str(rec.get("pool_address") or rec.get("pool_id") or "").lower()
             prev = kept.get(key)
@@ -662,10 +663,16 @@ async def _fetch_chain_opportunities(chain_id: int) -> tuple[list[dict[str, Any]
             if sort_key == "apr":
                 break
     rows = list(kept.values())
-    rows.sort(key=lambda p: -_num(p.get("total_real_apr")))
+    by_apr = sorted(rows, key=lambda p: -_num(p.get("total_real_apr")))
+    by_tvl = sorted(rows, key=lambda p: -_num(p.get("tvl_usd")))
+    picked: dict[str, dict[str, Any]] = {}
+    for rec in by_apr[:_PER_CHAIN_CAP] + by_tvl[:_PER_CHAIN_CAP]:
+        key = str(rec.get("pool_address") or rec.get("pool_id") or "").lower()
+        picked[key] = rec
+    rows = list(picked.values())
     if not rows:
         return [], errors[0] if errors else f"no opportunities parsed for chain {chain_id}"
-    return rows[:_PER_CHAIN_CAP], ("; ".join(errors) if errors else None)
+    return rows, ("; ".join(errors) if errors else None)
 
 
 async def _fetch_chain_farms(chain_id: int) -> tuple[list[dict[str, Any]], str | None]:
@@ -741,6 +748,12 @@ def _is_rate_limited(err: str | None) -> bool:
 
 async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None, str]:
     rows, err = await _fetch_chain_opportunities(chain_id)
+    if not rows and _is_rate_limited(err):
+        from app.clients.rate_limit import cooldown_remaining
+
+        wait = min(20.0, max(1.0, cooldown_remaining("https://api.vfat.io/")))
+        await asyncio.sleep(wait)
+        rows, err = await _fetch_chain_opportunities(chain_id)
     if rows:
         _remember_chain(chain_id, rows)
         note = f"opportunities partial: {err}" if err else None
@@ -762,14 +775,11 @@ async def scan_vfat() -> tuple[list[dict[str, Any]], str | None]:
     pools: list[dict[str, Any]] = []
     errors: list[str] = []
     sources: dict[str, str] = {}
-    sem = asyncio.Semaphore(_CHAIN_CONCURRENCY)
-
-    async def _one(chain_id: int) -> tuple[int, list[dict[str, Any]], str | None, str]:
-        async with sem:
-            rows, err, src = await _fetch_chain(chain_id)
-            return chain_id, rows, err, src
-
-    results = await asyncio.gather(*[_one(cid) for cid in VFAT_CHAIN_IDS])
+    results = []
+    for cid in VFAT_CHAIN_IDS:
+        rows, err, src = await _fetch_chain(cid)
+        results.append((cid, rows, err, src))
+        await asyncio.sleep(1.2)
     for chain_id, batch, err, src in results:
         sources[str(chain_id)] = src
         if err:

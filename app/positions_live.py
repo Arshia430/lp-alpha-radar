@@ -18,6 +18,7 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     hedge = await perps.get_mark_funding(str(base_ticker))
     base_mark = float(hedge.get("mark_px") or row.get("entry_price") or 0)
     quote_mark = 1.0
+    quote: dict = {}
     if mode == "volatile_volatile" and quote_ticker != "USD" and "/" not in quote_ticker:
         q = await perps.get_mark_funding(str(quote_ticker))
         quote_mark = float(q.get("mark_px") or 0)
@@ -53,8 +54,10 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
         if quote.get("available") and quote.get("price"):
             p_now = float(quote["price"])
             pricing_mode = "pair"
+    token1_usd = float((quote or {}).get("token1_usd") or 0) if isinstance(locals().get("quote"), dict) else 0.0
+    capital = float(row["lp_capital_usd"])
     inputs = V3PositionInputs(
-        lp_value_usd=float(row["lp_capital_usd"]),
+        lp_value_usd=(capital / token1_usd) if token1_usd > 0 else capital,
         p_now=p_now,
         p_a=float(row["p_lower"]),
         p_b=float(row["p_upper"]),

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.core.calculator import concentrated_il_pct, simulate_range
+from app.core.calculator import simulate_range
+from app.core.v3_math import amount0_at_price, amount1_at_price, liquidity_from_value
 from app.core.profit import estimate_plan_profit, profit_breakdown
 from app.core.quote import quoted_price_band, route_aprs
 from app.core.ranges import _one_window
@@ -123,6 +124,9 @@ def shock_scenarios(
     quoted_upper: float | None,
     volatile_is_token0: bool = True,
     quote_label: str = "pair price",
+    token0_usd: float | None = None,
+    token1_usd: float | None = None,
+    concentrated_liquidity: bool = True,
 ) -> dict[str, Any]:
     sim = simulate_range(
         capital_usd,
@@ -133,38 +137,56 @@ def shock_scenarios(
         apr_already_concentrated=apr_already_concentrated,
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
+        concentrated_liquidity=concentrated_liquidity,
     )
-    costs = estimate_move_cost(chain, capital_usd, fee_tier)
+    from app.core.rebalance import estimate_round_trip_cost
+
+    costs = estimate_round_trip_cost(chain, capital_usd, fee_tier)
+    px0 = float(token0_usd or 0)
+    px1 = float(token1_usd or 0)
     rows = []
+    liquidity = 0.0
+    x0 = y0 = 0.0
+    if px0 > 0 and px1 > 0 and p_now > 0:
+        liquidity = liquidity_from_value(capital_usd / px1, p_now, p_lower, p_upper)
+        x0 = amount0_at_price(liquidity, p_now, p_lower, p_upper)
+        y0 = amount1_at_price(liquidity, p_now, p_lower, p_upper)
     for key, ratio, label in (
         ("m10", 0.90, f"{quote_label} −10%"),
         ("m20", 0.80, f"{quote_label} −20%"),
         ("p20", 1.20, f"{quote_label} +20%"),
         ("p50", 1.50, f"{quote_label} +50%"),
     ):
-        il = capital_usd * concentrated_il_pct(p_now, p_now * ratio, p_lower, p_upper)
-        # Pair price is token1 per token0. A pair-price drop raises the token1 USD price.
+        p_new = p_now * ratio
         if volatile_is_token0:
-            hodl = capital_usd * (0.5 * ratio + 0.5) - capital_usd
+            px0_new, px1_new = px0 * ratio, px1
         else:
-            hodl = capital_usd * (0.5 + 0.5 / ratio) - capital_usd
-        est = estimate_plan_profit(
-            capital_usd=capital_usd,
-            daily_yield_usd=float(sim["daily_yield_usd"]),
-            days=30,
-            il_usd=il,
-            hodl_profit_usd=hodl,
-        )
-        _ = costs
+            px0_new, px1_new = px0, (px1 / ratio if ratio else px1)
+        if liquidity > 0 and px0_new > 0 and px1_new > 0:
+            x1 = amount0_at_price(liquidity, p_new, p_lower, p_upper)
+            y1 = amount1_at_price(liquidity, p_new, p_lower, p_upper)
+            lp_end = x1 * px0_new + y1 * px1_new
+            hodl_end = x0 * px0_new + y0 * px1_new
+            price_change = lp_end - capital_usd
+            hodl = hodl_end - capital_usd
+        else:
+            price_change = None
+            hodl = None
+            lp_end = None
+        fees = float(sim["daily_yield_usd"]) * 30.0
+        lp_profit = None if price_change is None else price_change + fees - float(costs["total_usd"])
+        vs = None if lp_profit is None or hodl is None else lp_profit - hodl
         rows.append(
             {
                 "id": key,
                 "label": label,
-                "lp_profit_usd": est["net_profit_usd"],
-                "hodl_profit_usd": round(hodl, 2),
-                "vs_hodl_usd": est["vs_hodl_usd"],
-                "price_change_usd": round(il, 2),
-                "fees_usd": est["fees_usd"],
+                "lp_profit_usd": None if lp_profit is None else round(lp_profit, 2),
+                "hodl_profit_usd": None if hodl is None else round(hodl, 2),
+                "vs_hodl_usd": None if vs is None else round(vs, 2),
+                "price_change_usd": None if price_change is None else round(price_change, 2),
+                "fees_usd": round(fees, 2),
+                "gas_usd": costs["gas_usd"],
+                "swap_usd": costs["swap_usd"],
             }
         )
     return {

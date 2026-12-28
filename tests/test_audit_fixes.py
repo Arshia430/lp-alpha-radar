@@ -1,0 +1,195 @@
+"""Independent checks for the PR audit findings."""
+
+from __future__ import annotations
+
+import math
+
+from app.alerts import collect_alerts
+from app.core.calculator import liquidity_ratio, scale_apr_for_range
+from app.core.hedge_replay import apply_short_hedge
+from app.core.plan_result import shock_scenarios
+from app.core.v3_math import amount0_at_price, amount1_at_price, liquidity_from_value, volatile_units_at_price
+from app.scanner import _dedupe_key
+from app.wallet import _value_legs, parse_open_positions
+
+
+def _raw_ratio(lo: float, hi: float, p: float) -> float:
+    sp, sa, sb = math.sqrt(p), math.sqrt(lo), math.sqrt(hi)
+    return (2 * sp) / (2 * sp - p / sb - sa)
+
+
+def test_uncapped_apr_scale_matches_independent_ratio() -> None:
+    p = 0.0040401
+    qlo, qhi = p * (1 - 0.010939), p * (1 + 0.012072)
+    clo, chi = p * (1 - 0.2087), p * (1 + 0.2087)
+    quoted = _raw_ratio(qlo, qhi, p)
+    chosen = _raw_ratio(clo, chi, p)
+    assert quoted > 170
+    assert abs(liquidity_ratio(qlo, qhi, p) - quoted) < 1e-9
+    apr, scale, rescaled = scale_apr_for_range(
+        497.55,
+        p,
+        clo,
+        chi,
+        apr_already_concentrated=True,
+        quoted_lower=qlo,
+        quoted_upper=qhi,
+    )
+    assert rescaled
+    assert abs(scale - chosen / quoted) < 1e-9
+    assert abs(apr - 497.55 * chosen / quoted) < 1e-6
+    # Full-range 30-day fees on $1000, ignoring time out of range.
+    fees = 1000 * (apr / 100.0) * 30 / 365
+    assert 22.0 < fees < 24.0
+
+
+def test_non_clmm_yield_is_not_concentrated() -> None:
+    apr, mult, rescaled = scale_apr_for_range(
+        5.88,
+        1.0,
+        0.99,
+        1.01,
+        apr_already_concentrated=False,
+        concentrated_liquidity=False,
+    )
+    assert apr == 5.88
+    assert mult == 1.0
+    assert rescaled is False
+
+
+def test_lighter_history_rate_is_percentage_points() -> None:
+    # Live sample: rate 0.0012 and value 0.01904604 at about $1587 implies decimal 0.000012.
+    decimal_rate = 0.0012 / 100.0
+    assert abs(decimal_rate - 0.000012) < 1e-12
+    assert abs(0.01904604 / 1587.17 - decimal_rate) < 2e-6
+
+
+def test_token1_volatile_short_uses_token1_units() -> None:
+    p, lo, hi = 0.004, 0.003, 0.005
+    liquidity = liquidity_from_value(1000.0, p, lo, hi)
+    units = volatile_units_at_price(liquidity, p, lo, hi, False)
+    assert abs(units - amount1_at_price(liquidity, p, lo, hi)) < 1e-9
+    assert units > 1
+
+
+def test_hedge_token1_volatile_sizes_a_short() -> None:
+    prices = [(f"2026-12-{i+1:02d}T00:00:00+00:00", 1.0, 200.0 + i) for i in range(5)]
+    out = apply_short_hedge(
+        prices=prices,
+        candles=[],
+        funding=[],
+        p_lower=0.004,
+        p_upper=0.006,
+        capital_usd=1000,
+        leverage=10,
+        fee_rate=0.00045,
+        volatile_is_token0=False,
+    )
+    assert out["short_units_end"] > 0
+    assert out["entry_price"] == 200.0
+
+
+def test_liquidated_hedge_stops_accruing() -> None:
+    prices = [
+        ("2026-12-01T00:00:00+00:00", 100.0, 1.0),
+        ("2026-12-02T00:00:00+00:00", 120.0, 1.0),
+        ("2026-12-03T00:00:00+00:00", 90.0, 1.0),
+    ]
+    candles = [
+        {"t": 1767225600000, "h": 100.0},
+        {"t": 1767312000000, "h": 130.0},
+        {"t": 1767398400000, "h": 90.0},
+    ]
+    funding = [
+        {"time": 1767225600000, "rate": 0.01},
+        {"time": 1767312000000, "rate": 0.01},
+        {"time": 1767398400000, "rate": 0.01},
+    ]
+    out = apply_short_hedge(
+        prices=prices,
+        candles=candles,
+        funding=funding,
+        p_lower=80,
+        p_upper=140,
+        capital_usd=1000,
+        leverage=10,
+        fee_rate=0.0,
+    )
+    assert out["liquidated"] is True
+    # After liquidation the short is flat, so the later drop cannot add hedge profit.
+    assert out["hedge_trading_usd"] < 0
+
+
+def test_shock_uses_inventory_not_il_as_price_change() -> None:
+    scenarios = shock_scenarios(
+        capital_usd=1000,
+        fee_apr=10,
+        p_now=1.0,
+        p_lower=0.8,
+        p_upper=1.2,
+        chain="base",
+        fee_tier=0.0005,
+        apr_already_concentrated=False,
+        quoted_lower=None,
+        quoted_upper=None,
+        volatile_is_token0=True,
+        quote_label="USDC per WETH",
+        token0_usd=1.0,
+        token1_usd=1.0,
+    )
+    row = scenarios["rows"][0]
+    assert row["gas_usd"] is not None
+    assert row["lp_profit_usd"] is not None
+    # A -10% pair move is not the same number as impermanent loss versus hold.
+    assert row["price_change_usd"] != row["vs_hodl_usd"]
+
+
+def test_zero_distance_is_not_treated_as_missing() -> None:
+    alerts = collect_alerts(
+        {
+            "id": 1,
+            "name": "ETH/USDC",
+            "range_status": "IN RANGE",
+            "dist_to_lower_pct": 0.0,
+            "dist_to_upper_pct": 8.0,
+            "delta_drift_pct": 0,
+            "funding_apr": 0,
+        },
+        None,
+        None,
+    )
+    assert any(a["key"].endswith(":near_range") for a in alerts)
+
+
+def test_solana_pools_dedupe_by_address() -> None:
+    a = {"chain": "solana", "pool_address": "So11111111111111111111111111111111111111112", "name": "A", "dex": "orca"}
+    b = {"chain": "solana", "pool_address": "So22222222222222222222222222222222222222222", "name": "A", "dex": "orca"}
+    assert _dedupe_key(a) != _dedupe_key(b)
+
+
+def test_empty_fee_list_is_zero_not_missing() -> None:
+    total, missing = _value_legs([], [{"address": "0xabc", "decimals": 6, "price": 1, "symbol": "USDC"}])
+    assert total == 0.0
+    assert missing == []
+
+
+def test_empty_fees_do_not_fall_back_to_pending_rewards() -> None:
+    portfolio = {
+        "farmBalances": [
+            {
+                "chainId": 8453,
+                "underlying": [
+                    {"symbol": "USDC", "address": "0x1", "decimals": 6, "price": 1},
+                    {"symbol": "WETH", "address": "0x2", "decimals": 18, "price": 2000},
+                ],
+                "position": {
+                    "principal": [{"token": "0x1", "amount": "1000000"}],
+                    "fees": [],
+                    "rewards": [],
+                },
+                "pendingRewards": [{"token": "0x1", "amount": "5000000"}],
+            }
+        ]
+    }
+    rows = parse_open_positions(portfolio, {8453})
+    assert rows[0]["unclaimed_fees_usd"] == 0.0

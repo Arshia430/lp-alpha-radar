@@ -66,7 +66,8 @@ def volatile_units_at_price(
 ) -> float:
     if volatile_is_token0:
         return amount0_at_price(L, P, P_a, P_b)
-    return amount1_at_price(L, P, P_a, P_b) / P if P > 0 else 0.0
+    # P is token1 per token0, so token1 inventory is already the volatile amount.
+    return amount1_at_price(L, P, P_a, P_b)
 
 
 def hedge_units(

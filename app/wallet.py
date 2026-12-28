@@ -154,6 +154,8 @@ def _value_legs(legs: list[Any], tokens: list[dict[str, Any]]) -> tuple[float | 
             continue
         total += qty * price
         priced += 1
+    if not legs:
+        return 0.0, missing
     if priced == 0:
         return None, missing or ["position value"]
     return total, missing
@@ -194,7 +196,10 @@ def parse_open_positions(portfolio: dict[str, Any], chains: set[int]) -> list[di
         pair, tokens = _pair_and_tokens(item)
         pos = item.get("position") if isinstance(item.get("position"), dict) else {}
         principal, miss_p = _value_legs(pos.get("principal") or [], tokens)
-        fees, miss_f = _value_legs(pos.get("fees") or item.get("pendingRewards") or [], tokens)
+        fee_legs = pos.get("fees")
+        if not isinstance(fee_legs, list):
+            fee_legs = item.get("pendingRewards") or []
+        fees, miss_f = _value_legs(fee_legs, tokens)
         rewards, miss_r = _value_legs(pos.get("rewards") or [], tokens)
         nft = item.get("nft") if isinstance(item.get("nft"), dict) else {}
         rng = _range_from_nft(nft, tokens) if nft else {}
@@ -400,20 +405,25 @@ async def _import_wallet(address: str, chains: list[int] | None = None) -> dict[
                     "token_id": perf.get("tokenId"),
                     "provider_pnl_usd": _num(perf.get("totalPnlUsd")),
                     "realized_profit_usd": _num(perf.get("totalPnlUsd")),
-                    "realized_note": "Provider-reported closed PnL. Gas is included only when receipts can be matched.",
+                    "realized_note": "Provider-reported closed PnL. Transaction-receipt gas is not verified.",
                     "verified": False,
                     "missing": ["gas"] if _num(perf.get("totalPnlUsd")) is not None else ["pnl"],
                 }
             )
-    deduped: list[dict[str, Any]] = []
-    seen_closed: set[str] = set()
+    merged_closed: dict[str, dict[str, Any]] = {}
     for row in closed:
         key = f"{row.get('chain_id')}:{row.get('token_id') or row.get('pair')}"
-        if key in seen_closed:
+        prev = merged_closed.get(key)
+        if prev is None:
+            merged_closed[key] = dict(row)
             continue
-        seen_closed.add(key)
-        deduped.append(row)
-    closed = deduped
+        if prev.get("realized_profit_usd") is None and row.get("realized_profit_usd") is not None:
+            prev["realized_profit_usd"] = row.get("realized_profit_usd")
+            prev["provider_pnl_usd"] = row.get("provider_pnl_usd")
+            prev["realized_note"] = row.get("realized_note")
+            prev["kind"] = row.get("kind") or prev.get("kind")
+        merged_closed[key] = prev
+    closed = list(merged_closed.values())
 
     result = {
         "ok": True,

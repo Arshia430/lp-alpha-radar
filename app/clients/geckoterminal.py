@@ -20,7 +20,8 @@ from app.core.validators import is_valid_evm_address, is_valid_pool_contract, is
 _SEM = asyncio.Semaphore(1)
 _DELAY = 2.0
 _GECKO_RETRIES = 1
-_MAX_GECKO_NETWORKS = 4
+_MAX_GECKO_NETWORKS = 8
+_NETWORK_CACHE: dict[str, list[dict[str, Any]]] = {}
 _LAST_GOOD: list[dict[str, Any]] = []
 INCLUDE = "include=base_token,quote_token,dex"
 
@@ -315,13 +316,13 @@ async def scan_geckoterminal(
     results: list[Any] = []
     rate_limited = False
     for n in nets:
-        if rate_limited:
-            results.append({"error": "skipped after GeckoTerminal 429", "data": [], "included": []})
-            continue
         payload = await _fetch_network_payload(n, False)
-        results.append(payload)
         if isinstance(payload, dict) and "429" in str(payload.get("error") or ""):
             rate_limited = True
+            cached = _NETWORK_CACHE.get(n) or []
+            if cached:
+                payload = {"data": [], "included": [], "error": payload.get("error"), "stale_rows": cached}
+        results.append(payload)
         if not volume_only and not rate_limited:
             results.append(await _fetch_network_payload(n, True))
     pools_by_key: dict[tuple[str, str], dict[str, Any]] = {}
@@ -334,6 +335,16 @@ async def scan_geckoterminal(
             return
         if batch.get("error"):
             errors.append(str(batch["error"]))
+        for stale in batch.get("stale_rows") or []:
+            item = dict(stale)
+            item["stale"] = True
+            item["stale_source"] = "geckoterminal"
+            gnet = item.get("gecko_network") or network
+            addr = str(item.get("pool_address") or "")
+            addr_key = addr.lower() if addr.startswith("0x") else addr
+            key = (gnet, addr_key)
+            if key not in pools_by_key:
+                pools_by_key[key] = item
         included_idx = _index_included(batch.get("included"))
         for item in batch.get("data") or []:
             if not isinstance(item, dict):
@@ -367,6 +378,10 @@ async def scan_geckoterminal(
     global _LAST_GOOD
     if pools:
         _LAST_GOOD = [dict(p) for p in pools]
+        by_net: dict[str, list[dict[str, Any]]] = {}
+        for row in pools:
+            by_net.setdefault(str(row.get("gecko_network") or row.get("chain") or ""), []).append(dict(row))
+        _NETWORK_CACHE.update(by_net)
     elif _LAST_GOOD:
         pools = []
         for row in _LAST_GOOD:

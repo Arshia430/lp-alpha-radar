@@ -55,8 +55,9 @@ def test_vfat_429_reuses_stale_chain_cache(monkeypatch) -> None:
     assert "stale cache" in (err or "")
 
 
-def test_gecko_429_stops_further_networks_and_keeps_stale(monkeypatch) -> None:
+def test_gecko_429_continues_other_networks_and_keeps_stale(monkeypatch) -> None:
     geckoterminal._LAST_GOOD = [{"name": "OLD/USDC", "chain": "base", "pool_address": "0x1"}]
+    geckoterminal._NETWORK_CACHE["base"] = [{"name": "OLD/USDC", "chain": "base", "gecko_network": "base", "pool_address": "0x1"}]
     seen: list[str] = []
 
     async def fake_payload(network: str, trending: bool = False):
@@ -67,6 +68,6 @@ def test_gecko_429_stops_further_networks_and_keeps_stale(monkeypatch) -> None:
 
     monkeypatch.setattr(geckoterminal, "_fetch_network_payload", fake_payload)
     pools, err = asyncio.run(geckoterminal.scan_geckoterminal(max_networks=4))
-    assert seen == ["base"]
-    assert pools[0]["stale"] is True
-    assert "stale" in (err or "")
+    assert seen[:4] == ["base", "hyperevm", "monad", "arbitrum"]
+    assert any(p.get("stale") for p in pools)
+    assert "429" in (err or "")

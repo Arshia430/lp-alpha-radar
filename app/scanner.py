@@ -47,9 +47,12 @@ from app.core.risk_engine import (
 
 
 def _dedupe_key(p: dict[str, Any]) -> str:
-    addr = (p.get("pool_address") or "").lower()
-    if addr.startswith("0x"):
-        return f"{p.get('chain','')}:{addr}"
+    addr = str(p.get("pool_address") or "").strip()
+    if addr:
+        return f"{p.get('chain','')}:{addr.lower() if addr.startswith('0x') else addr}"
+    token_key = ",".join(sorted(str(x).lower() for x in (p.get("token0_address"), p.get("token1_address")) if x))
+    if token_key:
+        return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}"
     return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
 
 

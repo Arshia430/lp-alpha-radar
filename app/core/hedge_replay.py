@@ -11,6 +11,7 @@ from app.clients.http_client import safe_get_json_detail, safe_post_json_detail
 from app.clients.perps import HL_INFO
 from app.config import perp_ticker
 from app.core.local_replay import replay_daily_range
+from app.core.quote import is_concentrated_liquidity
 from app.core.ranges import load_price_history
 from app.core.v3_math import short_liquidation_price, volatile_units_at_price, liquidity_from_value
 
@@ -131,7 +132,8 @@ async def fetch_lighter_funding(symbol: str, start_s: int, end_s: int) -> tuple[
             ts = int(item.get("timestamp") or 0)
             if ts > 10_000_000_000:
                 ts = ts // 1000
-            rate = float(item.get("rate") or item.get("value") or 0)
+            # /fundings rate is in percentage points. 0.0012 means 0.000012.
+            rate = float(item.get("rate") or 0) / 100.0
             direction = str(item.get("direction") or "").lower()
             # Positive rate with direction long means longs pay shorts.
             signed = rate if direction != "short" else -rate
@@ -194,18 +196,18 @@ def apply_short_hedge(
     if len(prices) < 3:
         return {"status": "failed", "verified": False, "reason": "Need daily LP prices"}
     _, px0, px1 = prices[0]
-    p0 = (px0 / px1) if volatile_is_token0 else (px1 / px0)
-    # Size LP in quote units of token1 when token0 is volatile.
-    quote_px = px1 if volatile_is_token0 else px0
-    liquidity = liquidity_from_value(capital_usd / quote_px, p0, p_lower, p_upper)
+    # Pool price stays token1 per token0. Bounds use that same quote.
+    p0 = px0 / px1
+    liquidity = liquidity_from_value(capital_usd / px1, p0, p_lower, p_upper)
     short_units = volatile_units_at_price(liquidity, p0, p_lower, p_upper, volatile_is_token0)
-    entry = p0
-    liq = short_liquidation_price(entry, leverage)
+    entry_units = short_units
+    entry_usd = px0 if volatile_is_token0 else px1
+    liq = short_liquidation_price(entry_usd, leverage)
     hedge_pnl = 0.0
     funding_pnl = 0.0
     liquidated = False
-    max_high = entry
-    prev = entry
+    max_high = entry_usd
+    prev_usd = entry_usd
     candle_by_day = {}
     for c in candles:
         day = datetime.fromtimestamp(c["t"] / 1000, tz=timezone.utc).date().isoformat()
@@ -216,23 +218,26 @@ def apply_short_hedge(
         fund_by_day[day] = fund_by_day.get(day, 0.0) + float(row["rate"])
     path: list[dict[str, Any]] = []
     for ts, a, b in prices:
-        price = (a / b) if volatile_is_token0 else (b / a)
+        price = a / b
+        vol_usd = a if volatile_is_token0 else b
         day = ts[:10]
         candle = candle_by_day.get(day)
-        high = float(candle["h"]) if candle else price
+        high = float(candle["h"]) if candle else vol_usd
         max_high = max(max_high, high)
-        if high >= liq > 0:
+        if not liquidated and high >= liq > 0:
             liquidated = True
-        # Apply the day's price move to the short held during the move, then resize.
-        hedge_pnl += -short_units * (price - prev) * (b if volatile_is_token0 else a)
-        rate = fund_by_day.get(day)
-        if rate is not None:
-            notional = short_units * price * (b if volatile_is_token0 else a)
-            funding_pnl += notional * rate
-        short_units = volatile_units_at_price(liquidity, price, p_lower, p_upper, volatile_is_token0)
+            hedge_pnl += -short_units * (liq - prev_usd)
+            short_units = 0.0
+        elif not liquidated:
+            hedge_pnl += -short_units * (vol_usd - prev_usd)
+            rate = fund_by_day.get(day)
+            if rate is not None:
+                funding_pnl += short_units * vol_usd * rate
+            short_units = volatile_units_at_price(liquidity, price, p_lower, p_upper, volatile_is_token0)
         path.append({"t": ts, "price": price, "short_units": short_units, "hedge_pnl": hedge_pnl})
-        prev = price
-    open_close_fees = abs(short_units) * entry * fee_rate * 2.0 * (px1 if volatile_is_token0 else px0)
+        prev_usd = liq if liquidated else vol_usd
+    exit_usd = prev_usd
+    open_close_fees = (abs(entry_units) * entry_usd + abs(short_units) * exit_usd) * fee_rate
     missing: list[str] = []
     if not funding:
         missing.append("funding_history")
@@ -243,7 +248,7 @@ def apply_short_hedge(
         "verified": not missing and not liquidated,
         "kind": "historical" if funding and candles else "estimate",
         "short_units_end": short_units,
-        "entry_price": entry,
+        "entry_price": entry_usd,
         "liquidation_price": liq,
         "max_high": max_high,
         "liquidated": liquidated,
@@ -275,6 +280,7 @@ async def replay_lp_with_hedge(
     apr_already_concentrated: bool = False,
     quoted_lower: float | None = None,
     quoted_upper: float | None = None,
+    pool_meta: dict | None = None,
 ) -> dict[str, Any]:
     if days not in (7, 30, 90):
         return {"status": "failed", "verified": False, "reason": "days must be 7, 30, or 90"}
@@ -297,6 +303,9 @@ async def replay_lp_with_hedge(
         apr_already_concentrated=apr_already_concentrated,
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
+        concentrated_liquidity=is_concentrated_liquidity(pool_meta or {"category": "CLMM / DEX"}),
+        band_min_pct=(pool_meta or {}).get("apr_band_min_pct"),
+        band_max_pct=(pool_meta or {}).get("apr_band_max_pct"),
     )
     from app.core.rebalance import estimate_round_trip_cost
 

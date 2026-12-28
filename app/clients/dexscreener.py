@@ -90,8 +90,20 @@ def _apply_pair(pool: dict[str, Any], pair: dict[str, Any], addr: str) -> dict[s
     quote = pair.get("quoteToken") or {}
     if base.get("address"):
         out["token0_address"] = base["address"]
+        if base.get("symbol"):
+            out["token0_symbol"] = str(base["symbol"]).upper()
+            out["token0"] = out["token0_symbol"]
     if quote.get("address"):
         out["token1_address"] = quote["address"]
+        if quote.get("symbol"):
+            out["token1_symbol"] = str(quote["symbol"]).upper()
+            out["token1"] = out["token1_symbol"]
+    price_usd = pair.get("priceUsd")
+    try:
+        if price_usd and out.get("token1_symbol"):
+            out["token0_price_usd"] = float(price_usd)
+    except (TypeError, ValueError):
+        pass
     return out
 
 
@@ -277,8 +289,12 @@ async def enrich_defillama_clmm(pools: list[dict[str, Any]], limit: int = 40) ->
     if not targets:
         return pools
     resolved = await asyncio.gather(*[resolve_pool(dict(p)) for p in targets], return_exceptions=True)
-    by_id = {p.get("pool_id"): p for p in pools}
+    by_id = {}
+    for p in pools:
+        key = p.get("pool_id") or f"{p.get('chain')}:{p.get('pool_address') or p.get('name')}"
+        by_id[key] = p
     for orig, res in zip(targets, resolved):
         if isinstance(res, dict):
-            by_id[orig.get("pool_id")] = res
+            key = orig.get("pool_id") or f"{orig.get('chain')}:{orig.get('pool_address') or orig.get('name')}"
+            by_id[key] = res
     return list(by_id.values())

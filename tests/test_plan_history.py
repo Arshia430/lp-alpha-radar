@@ -202,6 +202,8 @@ def test_shock_scenarios_are_separate_from_history() -> None:
         quoted_lower=None,
         quoted_upper=None,
         volatile_is_token0=False,
+        token0_usd=1.0,
+        token1_usd=250.0,
     )
     drop = next(row for row in reversed_pair["rows"] if row["id"] == "m10")
     # Pair price −10% raises the token1 price, so holding gains rather than losing $50.

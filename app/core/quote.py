@@ -61,6 +61,18 @@ def pair_quote(
     }
 
 
+def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
+    if pool.get("apr_already_concentrated"):
+        return True
+    if pool.get("tick_spacing"):
+        return True
+    category = str(pool.get("category") or "")
+    if category.startswith("CLMM"):
+        return True
+    dex = str(pool.get("dex") or "").lower()
+    return any(word in dex for word in ("uniswap", "aerodrome", "slipstream", "pancake", "sushi", "algebra"))
+
+
 def quoted_price_band(pool: dict[str, Any], p_now: float) -> tuple[float | None, float | None]:
     """Convert the pool's quoted APR band into absolute pair prices."""
     if p_now <= 0 or pool.get("apr_band_min_pct") is None or pool.get("apr_band_max_pct") is None:

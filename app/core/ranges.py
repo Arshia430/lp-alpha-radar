@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from app.core.local_replay import realized_vol_pct, replay_daily_range
+from app.core.quote import is_concentrated_liquidity
 from app.core.replay import llama_daily_prices, run_replay
 
 _MIN_WIDTH = 0.02
@@ -213,6 +214,9 @@ async def _one_window(
             apr_already_concentrated=apr_already_concentrated,
             quoted_lower=quoted_lower,
             quoted_upper=quoted_upper,
+            concentrated_liquidity=is_concentrated_liquidity(pool_meta or {}),
+            band_min_pct=(pool_meta or {}).get("apr_band_min_pct"),
+            band_max_pct=(pool_meta or {}).get("apr_band_max_pct"),
         )
         local["source"] = "daily_prices"
         local["range_lower"] = lower
@@ -240,23 +244,6 @@ async def _one_window(
         price_change = None
         if ending is not None and fees is not None:
             price_change = ending - capital_usd - fees - (rewards or 0.0)
-        return {
-            "source": "vfat",
-            "kind": "historical",
-            "status": vfat.get("status"),
-            "verified": bool(vfat.get("verified")),
-            "reason": (vfat.get("reason") or "") + "; VFAT width is centered and is not the displayed absolute range",
-            "days": days,
-            "fees_usd": None if fees is None else round(fees, 2),
-            "rewards_usd": None if rewards is None else round(rewards, 2),
-            "price_change_usd": None if price_change is None else round(price_change, 2),
-            "pnl_usd": None if pnl is None else round(pnl, 2),
-            "hodl_end_usd": None if hodl is None else round(hodl, 2),
-            "ending_value_usd": None if ending is None else round(ending, 2),
-            "time_in_range_pct": vfat.get("time_in_range_pct"),
-            "drawdown_pct": vfat.get("drawdown_pct"),
-            "cached": vfat.get("cached"),
-        }
         return _apply_round_trip(
             {
                 "source": "vfat",

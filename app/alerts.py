@@ -143,7 +143,12 @@ def collect_alerts(live: dict[str, Any], prev_tvl: float | None, prev_funding: f
     pid = live.get("id")
     name = live.get("name") or live.get("pair") or f"position {pid}"
     status = str(live.get("range_status") or "")
-    nearest = min(float(live.get("dist_to_lower_pct") or 99), float(live.get("dist_to_upper_pct") or 99))
+    def _dist(value: Any) -> float:
+        if value is None or value == "":
+            return 99.0
+        return float(value)
+
+    nearest = min(_dist(live.get("dist_to_lower_pct")), _dist(live.get("dist_to_upper_pct")))
     if status == "OUT OF RANGE":
         alerts.append({"key": f"{pid}:out_of_range", "severity": "high", "title": f"{name} left its range", "body": f"Mark {live.get('mark_px')} is outside {live.get('p_lower')}–{live.get('p_upper')}."})
     elif nearest <= NEAR_BOUND_PCT or status.startswith("NEAR"):
