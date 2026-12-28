@@ -66,6 +66,7 @@ def advise_rebalance(
     days_horizon: int = 14,
     quoted_lower: float | None = None,
     quoted_upper: float | None = None,
+    concentrated_liquidity: bool = True,
 ) -> dict[str, Any]:
     status = range_status(p_now, p_lower, p_upper)
     cost = estimate_move_cost(chain, capital_usd, fee_tier)
@@ -78,6 +79,7 @@ def advise_rebalance(
         apr_already_concentrated=apr_already_concentrated,
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
+        concentrated_liquidity=concentrated_liquidity,
     )
     expected_income = float(new_sim["daily_yield_usd"]) * days_horizon
     stay_income = 0.0 if status == "OUT OF RANGE" else float(
@@ -90,6 +92,7 @@ def advise_rebalance(
             apr_already_concentrated=apr_already_concentrated,
             quoted_lower=quoted_lower,
             quoted_upper=quoted_upper,
+            concentrated_liquidity=concentrated_liquidity,
         )["daily_yield_usd"]
     ) * days_horizon
     reasons: list[str] = []

@@ -240,6 +240,86 @@ def test_out_of_range_scale_uses_deposited_liquidity() -> None:
     assert abs(apr - 497.47 * chosen_l / quoted_l) < 1e-6
 
 
+def test_token1_short_notional_uses_token1_usd() -> None:
+    from app.core.v3_math import V3PositionInputs, compute_hedge_snapshot
+
+    inputs = V3PositionInputs(
+        lp_value_usd=1000.0 / 2000.0,
+        p_now=0.0005,
+        p_a=0.0004,
+        p_b=0.0006,
+        volatile_is_token0=False,
+        volatile_usd=2000.0,
+        capital_usd=1000.0,
+        token0_usd=1.0,
+        token1_usd=2000.0,
+    )
+    snap = compute_hedge_snapshot(inputs, 0.0, 10)
+    assert snap.short_units > 0
+    assert abs(snap.short_usd - snap.short_units * 2000.0) < 1e-6
+    assert abs(snap.liquidation_price - 2000.0 * 1.1) < 1e-6 or snap.liquidation_price > 2000.0
+    assert snap.short_usd > 100
+
+
+def test_reversed_merge_inverts_apr_band() -> None:
+    from app.core.pool_intel import merge_pool_records
+
+    a = {
+        "token0_address": "0xaaa",
+        "token1_address": "0xbbb",
+        "token0_verified": True,
+        "token1_verified": True,
+        "geckoterminal_verified": True,
+        "source": "vfat",
+        "fee_apr": 10,
+    }
+    b = {
+        "token0_address": "0xbbb",
+        "token1_address": "0xaaa",
+        "apr_band_min_pct": -10.0,
+        "apr_band_max_pct": 20.0,
+        "source": "geckoterminal",
+    }
+    merged = merge_pool_records(a, b)
+    assert merged["token0_address"] == "0xaaa"
+    assert merged["apr_band_min_pct"] < 0
+    assert merged["apr_band_max_pct"] > 0
+    assert abs(merged["apr_band_min_pct"] - ((1 / 1.20) - 1) * 100) < 1e-6
+    assert abs(merged["apr_band_max_pct"] - ((1 / 0.90) - 1) * 100) < 1e-6
+
+
+def test_vault_dex_name_is_not_concentrated() -> None:
+    from app.core.quote import is_concentrated_liquidity
+
+    assert is_concentrated_liquidity({"category": "Yield & Vaults", "dex": "uniswap"}) is False
+    assert is_concentrated_liquidity({"category": "CLMM / DEX", "dex": "uniswap"}) is True
+
+
+def test_missing_address_keeps_fee_tiers_apart() -> None:
+    from app.scanner import _dedupe_key
+
+    a = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.0005, "name": "A 0.05%"}
+    b = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.003, "name": "A 0.30%"}
+    assert _dedupe_key(a) != _dedupe_key(b)
+
+
+def test_non_clmm_replay_ignores_range() -> None:
+    from app.core.local_replay import replay_daily_range
+
+    prices = [(f"2026-12-{i+1:02d}T00:00:00+00:00", 1.0, 1.0 + i * 0.01) for i in range(5)]
+    out = replay_daily_range(
+        prices,
+        p_lower=0.99,
+        p_upper=1.01,
+        capital_usd=1000,
+        fee_apr=5.88,
+        concentrated_liquidity=False,
+    )
+    assert out["fee_apr_used"] == 5.88
+    assert out["apr_rescaled_for_range"] is False
+    assert out["fees_usd"] == round(1000 * 0.0588 * out["days"] / 365, 2)
+
+
 def test_gauge_rebalance_does_not_add_fee_and_reward() -> None:
     from app.main import RebalanceBody, _rebalance_yield_apr
 

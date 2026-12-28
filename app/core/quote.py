@@ -62,15 +62,17 @@ def pair_quote(
 
 
 def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
-    if pool.get("apr_already_concentrated"):
-        return True
-    if pool.get("tick_spacing"):
-        return True
+    farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").upper()
+    if any(tag in farm for tag in ("V2", "VOLATILE", "STABLE", "VAULT")) and "CONCENTRATED" not in farm and "SLIPSTREAM" not in farm:
+        return False
     category = str(pool.get("category") or "")
+    if category and not category.startswith("CLMM"):
+        return False
+    if pool.get("apr_already_concentrated") or pool.get("tick_spacing"):
+        return True
     if category.startswith("CLMM"):
         return True
-    dex = str(pool.get("dex") or "").lower()
-    return any(word in dex for word in ("uniswap", "aerodrome", "slipstream", "pancake", "sushi", "algebra"))
+    return any(tag in farm for tag in ("CONCENTRATED", "SLIPSTREAM", "CLMM"))
 
 
 def quoted_price_band(pool: dict[str, Any], p_now: float) -> tuple[float | None, float | None]:

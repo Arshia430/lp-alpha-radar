@@ -147,10 +147,14 @@ def shock_scenarios(
     rows = []
     liquidity = 0.0
     x0 = y0 = 0.0
-    if px0 > 0 and px1 > 0 and p_now > 0:
+    if px0 > 0 and px1 > 0 and p_now > 0 and concentrated_liquidity:
         liquidity = liquidity_from_value(capital_usd / px1, p_now, p_lower, p_upper)
         x0 = amount0_at_price(liquidity, p_now, p_lower, p_upper)
         y0 = amount1_at_price(liquidity, p_now, p_lower, p_upper)
+    elif px0 > 0 and px1 > 0 and not concentrated_liquidity:
+        x0 = (capital_usd * 0.5) / px0
+        y0 = (capital_usd * 0.5) / px1
+        liquidity = 1.0
     for key, ratio, label in (
         ("m10", 0.90, f"{quote_label} −10%"),
         ("m20", 0.80, f"{quote_label} −20%"),
@@ -162,7 +166,13 @@ def shock_scenarios(
             px0_new, px1_new = px0 * ratio, px1
         else:
             px0_new, px1_new = px0, (px1 / ratio if ratio else px1)
-        if liquidity > 0 and px0_new > 0 and px1_new > 0:
+        if liquidity > 0 and px0_new > 0 and px1_new > 0 and not concentrated_liquidity:
+            x1, y1 = x0, y0
+            lp_end = x1 * px0_new + y1 * px1_new
+            hodl_end = lp_end
+            price_change = lp_end - capital_usd
+            hodl = hodl_end - capital_usd
+        elif liquidity > 0 and px0_new > 0 and px1_new > 0:
             x1 = amount0_at_price(liquidity, p_new, p_lower, p_upper)
             y1 = amount1_at_price(liquidity, p_new, p_lower, p_upper)
             lp_end = x1 * px0_new + y1 * px1_new

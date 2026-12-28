@@ -31,6 +31,54 @@ def realized_vol_pct(prices: list[float]) -> float | None:
     return _stdev(rets) * math.sqrt(365.0) * 100.0
 
 
+def _replay_unbounded(
+    prices: list[tuple[str, float, float]],
+    capital_usd: float,
+    fee_apr: float,
+    reward_apr: float,
+) -> dict[str, Any]:
+    """Mark a non-CLMM deposit to market. A suggested price range does not apply."""
+    _, px0_0, px1_0 = prices[0]
+    x0 = (capital_usd * 0.5) / px0_0
+    y0 = (capital_usd * 0.5) / px1_0
+    last_lp = capital_usd
+    series = []
+    for ts, px0, px1 in prices:
+        if px0 <= 0 or px1 <= 0:
+            return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Non-positive daily mark"}
+        last_lp = x0 * px0 + y0 * px1
+        series.append({"t": ts, "price": px0 / px1, "lp_usd": last_lp, "hodl_usd": last_lp, "in_range": True})
+    days = max(1, len(prices) - 1)
+    fee_usd = capital_usd * (fee_apr / 100.0) * days / 365.0
+    reward_usd = capital_usd * (reward_apr / 100.0) * days / 365.0
+    ending = last_lp + fee_usd + reward_usd
+    return {
+        "status": "unverified",
+        "verified": False,
+        "kind": "estimate",
+        "reason": "Non-concentrated pool; price range is not applied",
+        "days": days,
+        "deposit_usd": capital_usd,
+        "ending_value_usd": round(ending, 2),
+        "principal_end_usd": round(last_lp, 2),
+        "hodl_end_usd": round(last_lp, 2),
+        "fees_usd": round(fee_usd, 2),
+        "emissions_usd": round(reward_usd, 2),
+        "pnl_usd": round(ending - capital_usd, 2),
+        "pnl_vs_hodl_usd": round(fee_usd + reward_usd, 2),
+        "price_change_usd": round(last_lp - capital_usd, 2),
+        "time_in_range_pct": None,
+        "fee_apr_quoted": fee_apr,
+        "fee_apr_used": round(fee_apr, 4),
+        "reward_apr_used": round(reward_apr, 4),
+        "apr_scale": 1.0,
+        "apr_rescaled_for_range": False,
+        "series": series,
+        "start_price": px0_0 / px1_0,
+        "end_price": prices[-1][1] / prices[-1][2],
+    }
+
+
 def replay_daily_range(
     prices: list[tuple[str, float, float]],
     *,
@@ -46,6 +94,7 @@ def replay_daily_range(
     band_min_pct: float | None = None,
     band_max_pct: float | None = None,
     quote_ref_price: float | None = None,
+    quote_token1_usd: float | None = None,
 ) -> dict[str, Any]:
     """Walk daily USD marks and estimate LP fees, IL, and HODL."""
     if len(prices) < 3 or p_lower <= 0 or p_upper <= p_lower or capital_usd <= 0:
@@ -59,6 +108,8 @@ def replay_daily_range(
     if px0_0 <= 0 or px1_0 <= 0:
         return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Bad start prices"}
     p0 = px0_0 / px1_0
+    if not concentrated_liquidity:
+        return _replay_unbounded(prices, capital_usd, fee_apr, reward_apr)
     liquidity = liquidity_from_value(capital_usd / px1_0, p0, p_lower, p_upper)
     if liquidity <= 0:
         return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Could not size LP"}
@@ -97,8 +148,13 @@ def replay_daily_range(
         )
     days = max(1, len(prices) - 1)
     time_in_range = in_range_days / len(prices) * 100.0
-    p_ref = quote_ref_price if quote_ref_price and quote_ref_price > 0 else prices[-1][1] / prices[-1][2]
-    px1_ref = prices[-1][2]
+    last_pair = prices[-1][1] / prices[-1][2]
+    if quote_ref_price and quote_ref_price > 0 and quote_token1_usd and quote_token1_usd > 0:
+        p_ref = quote_ref_price
+        px1_ref = quote_token1_usd
+    else:
+        p_ref = last_pair
+        px1_ref = prices[-1][2]
     if band_min_pct is not None and band_max_pct is not None and p_ref > 0:
         quoted_lower = p_ref * (1.0 + float(band_min_pct) / 100.0)
         quoted_upper = p_ref * (1.0 + float(band_max_pct) / 100.0)

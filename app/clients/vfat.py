@@ -751,9 +751,11 @@ async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None,
     if not rows and _is_rate_limited(err):
         from app.clients.rate_limit import cooldown_remaining
 
-        wait = min(20.0, max(1.0, cooldown_remaining("https://api.vfat.io/")))
-        await asyncio.sleep(wait)
-        rows, err = await _fetch_chain_opportunities(chain_id)
+        wait = cooldown_remaining("https://api.vfat.io/")
+        # A shorter sleep ends before the host cooldown and the retry cannot succeed.
+        if 0 < wait <= 90:
+            await asyncio.sleep(wait)
+            rows, err = await _fetch_chain_opportunities(chain_id)
     if rows:
         _remember_chain(chain_id, rows)
         note = f"opportunities partial: {err}" if err else None

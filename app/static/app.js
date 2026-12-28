@@ -428,6 +428,8 @@ async function savePosition() {
     entry_price: Number(selectedPool.hedge?.mark_px || body.p_now),
     portfolio_total_usd: body.portfolio_total_usd,
     pool_address: selectedPool.pool_address || "",
+    token0_address: selectedPool.token0_address || "",
+    token1_address: selectedPool.token1_address || "",
   };
   await fetch("/api/positions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   showToast("Saved to positions");
@@ -479,6 +481,7 @@ async function loadPositions() {
           reward_apr: poolRouteAprs(poolMatch(p)).reward,
           routes_exclusive: !!poolMatch(p)?.routes_exclusive,
           yield_route: poolMatch(p)?.yield_route || "",
+          concentrated_liquidity: !!(poolMatch(p)?.apr_already_concentrated || String(poolMatch(p)?.category || "").startsWith("CLMM") || poolMatch(p)?.tick_spacing),
           chain: p.chain,
           apr_already_concentrated: !!poolMatch(p)?.apr_already_concentrated,
           quoted_lower: quotedBound(p, poolMatch(p), "min"),

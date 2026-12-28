@@ -21,6 +21,10 @@ class V3PositionInputs:
     volatile_is_token0: bool = True
     mode: Mode = "volatile_stable"
     exempt_token: Exempt = "none"
+    volatile_usd: float = 0.0
+    capital_usd: float = 0.0
+    token0_usd: float = 0.0
+    token1_usd: float = 0.0
 
 
 def _sqrt(x: float) -> float:
@@ -137,6 +141,7 @@ class RebalanceStep:
     delta_units: float
     action: str
     highlight: bool = False
+    target_short_usd: float = 0.0
 
 
 def build_rebalance_ladder(
@@ -166,6 +171,10 @@ def build_rebalance_ladder(
             action = "Increase Short"
         else:
             action = "Partial Reduce-Only Close"
+        if inputs.volatile_is_token0:
+            step_usd = (inputs.token1_usd * price) if inputs.token1_usd > 0 else price
+        else:
+            step_usd = (inputs.token0_usd / price) if inputs.token0_usd > 0 and price > 0 else inputs.volatile_usd
         ladder.append(
             RebalanceStep(
                 step=i + 1,
@@ -173,6 +182,7 @@ def build_rebalance_ladder(
                 target_short_units=target,
                 delta_units=delta,
                 action=action,
+                target_short_usd=target * step_usd,
             )
         )
         prev_short = target
@@ -221,12 +231,12 @@ def compute_hedge_snapshot(
     short_u = hedge_units(
         v_units, inputs.mode, inputs.exempt_token, inputs.volatile_is_token0
     )
-    short_usd = short_u * inputs.p_now
+    volatile_px = inputs.volatile_usd if inputs.volatile_usd > 0 else inputs.p_now
+    short_usd = short_u * volatile_px
     margin = short_usd / leverage if leverage > 0 else 0.0
-    liq = short_liquidation_price(inputs.p_now, leverage)
-    drift = delta_drift_pct(
-        inputs.lp_value_usd, inputs.p_now, short_u, current_short_units
-    )
+    liq = short_liquidation_price(volatile_px, leverage)
+    capital = inputs.capital_usd if inputs.capital_usd > 0 else inputs.lp_value_usd
+    drift = delta_drift_pct(capital, volatile_px, short_u, current_short_units)
     return HedgeSnapshot(
         liquidity=L,
         volatile_units=v_units,

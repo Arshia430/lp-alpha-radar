@@ -6,7 +6,20 @@ import math
 from typing import Any
 
 from app.core.local_replay import realized_vol_pct, replay_daily_range
-from app.core.quote import is_concentrated_liquidity
+from app.core.quote import is_concentrated_liquidity, pair_quote
+
+
+def _quote_token1_usd(
+    pool_meta: dict[str, Any] | None,
+    history: list[tuple[str, float, float]] | None,
+    p_now: float,
+) -> float | None:
+    quote = pair_quote(pool_meta or {}, history)
+    token1 = quote.get("token1_usd")
+    price = quote.get("price")
+    if token1 and price and p_now > 0 and abs(float(price) - p_now) / p_now < 0.02:
+        return float(token1)
+    return None
 from app.core.replay import llama_daily_prices, run_replay
 
 _MIN_WIDTH = 0.02
@@ -218,6 +231,7 @@ async def _one_window(
             band_min_pct=(pool_meta or {}).get("apr_band_min_pct"),
             band_max_pct=(pool_meta or {}).get("apr_band_max_pct"),
             quote_ref_price=p_now,
+            quote_token1_usd=_quote_token1_usd(pool_meta, history, p_now),
         )
         local["source"] = "daily_prices"
         local["range_lower"] = lower

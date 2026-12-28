@@ -78,6 +78,9 @@ def restore_positions_if_empty() -> int:
         return 0
     raw = os.getenv("ALERT_POSITIONS_JSON", "").strip()
     rows: list[dict[str, Any]] = []
+    # An existing snapshot, including an empty one, means the user already changed positions.
+    if SNAPSHOT_PATH.exists():
+        raw = ""
     if raw:
         try:
             parsed = json.loads(raw)

@@ -99,6 +99,8 @@ def _units(raw: Any, decimals: int) -> float | None:
 async def _get_json(url: str) -> tuple[Any | None, str | None]:
     try:
         client = await get_client()
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
         resp = await client.get(url, timeout=25.0)
         if resp.status_code >= 400:
             return None, f"HTTP {resp.status_code}"

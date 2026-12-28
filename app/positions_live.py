@@ -54,22 +54,30 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
         if quote.get("available") and quote.get("price"):
             p_now = float(quote["price"])
             pricing_mode = "pair"
-    token1_usd = float((quote or {}).get("token1_usd") or 0) if isinstance(locals().get("quote"), dict) else 0.0
+    token0_usd = float((quote or {}).get("token0_usd") or 0) if isinstance(quote, dict) else 0.0
+    token1_usd = float((quote or {}).get("token1_usd") or 0) if isinstance(quote, dict) else 0.0
     capital = float(row["lp_capital_usd"])
+    volatile_is_token0 = bool(row.get("volatile_is_token0", True))
+    volatile_usd = token0_usd if volatile_is_token0 else token1_usd
+    if volatile_usd <= 0:
+        volatile_usd = base_mark if volatile_is_token0 else (quote_mark if quote_mark > 0 else base_mark)
     inputs = V3PositionInputs(
         lp_value_usd=(capital / token1_usd) if token1_usd > 0 else capital,
         p_now=p_now,
         p_a=float(row["p_lower"]),
         p_b=float(row["p_upper"]),
-        volatile_is_token0=bool(row.get("volatile_is_token0", True)),
+        volatile_is_token0=volatile_is_token0,
         mode=mode,  # type: ignore[arg-type]
         exempt_token=row.get("exempt_token", "none"),  # type: ignore[arg-type]
+        volatile_usd=volatile_usd,
+        capital_usd=capital,
+        token0_usd=token0_usd,
+        token1_usd=token1_usd,
     )
     snap = v3_math.compute_hedge_snapshot(
         inputs, float(row.get("current_short_units") or 0), float(row.get("leverage") or 10)
     )
-    hedge_mark = base_mark if pricing_mode == "pair" else p_now
-    liquidation_price = v3_math.short_liquidation_price(hedge_mark, float(row.get("leverage") or 10))
+    liquidation_price = snap.liquidation_price
     target = float(snap.short_units)
     current = float(row.get("current_short_units") or 0)
     delta = target - current

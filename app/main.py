@@ -180,13 +180,17 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Range must have upper > lower, and capital > 0")
     sym = pool.get("hedge_symbol") or pool.get("token0") or "ETH"
     hedge = await perps.get_mark_funding(str(sym))
-    from app.core.quote import pair_quote
+    from app.core.quote import is_concentrated_liquidity, pair_quote
 
     quote = pair_quote(pool)
     hedge_px = float(hedge.get("mark_px") or 0)
     p_now = body.p_now or (float(quote["price"]) if quote.get("available") else 0) or hedge_px or 1.0
     token1_usd = float(quote.get("token1_usd") or 0)
     quote_units = body.lp_capital_usd / token1_usd if token1_usd > 0 else body.lp_capital_usd
+    token0_usd = float(quote.get("token0_usd") or 0)
+    volatile_usd = token0_usd if body.volatile_is_token0 else token1_usd
+    if volatile_usd <= 0:
+        volatile_usd = hedge_px
     inputs = V3PositionInputs(
         lp_value_usd=quote_units,
         p_now=p_now,
@@ -195,13 +199,12 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
         volatile_is_token0=body.volatile_is_token0,
         mode=body.mode,  # type: ignore[arg-type]
         exempt_token=body.exempt_token,  # type: ignore[arg-type]
+        volatile_usd=volatile_usd,
+        capital_usd=body.lp_capital_usd,
+        token0_usd=token0_usd,
+        token1_usd=token1_usd,
     )
     snap = v3_math.compute_hedge_snapshot(inputs, body.current_short_units, body.leverage)
-    # Pair price sizes the LP. Hedge notional and liquidation use the volatile USD mark.
-    if hedge_px > 0 and quote.get("available") and abs(p_now - float(quote["price"])) / max(p_now, 1e-12) < 0.05:
-        snap.short_usd = snap.short_units * hedge_px
-        snap.isolated_margin_usd = snap.short_usd / body.leverage if body.leverage > 0 else 0.0
-        snap.liquidation_price = v3_math.short_liquidation_price(hedge_px, body.leverage)
     ladder = v3_math.build_rebalance_ladder(inputs, body.leverage)
     exempt_usd = 0.0
     if body.mode == "volatile_volatile" and body.exempt_token != "none":
@@ -245,6 +248,7 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
         apr_already_concentrated=bool(pool.get("apr_already_concentrated")),
         quoted_lower=quoted_lo,
         quoted_upper=quoted_hi,
+        concentrated_liquidity=is_concentrated_liquidity(pool),
     )
     return {
         "verdict": verdict.decision,
@@ -267,6 +271,7 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
                 "step": s.step,
                 "price": s.price,
                 "target_short_units": s.target_short_units,
+                "target_short_usd": s.target_short_usd,
                 "delta_units": s.delta_units,
                 "action": s.action,
                 "highlight": s.highlight,
@@ -453,6 +458,7 @@ class RebalanceBody(BaseModel):
     reward_apr: float = 0.0
     routes_exclusive: bool = False
     yield_route: str = ""
+    concentrated_liquidity: bool = True
 
 
 class WalletImportBody(BaseModel):
@@ -659,6 +665,7 @@ async def api_rebalance_advice(body: RebalanceBody) -> dict[str, Any]:
         apr_already_concentrated=body.apr_already_concentrated,
         quoted_lower=body.quoted_lower,
         quoted_upper=body.quoted_upper,
+        concentrated_liquidity=body.concentrated_liquidity,
     )
 
 

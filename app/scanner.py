@@ -51,8 +51,9 @@ def _dedupe_key(p: dict[str, Any]) -> str:
     if addr:
         return f"{p.get('chain','')}:{addr.lower() if addr.startswith('0x') else addr}"
     token_key = ",".join(sorted(str(x).lower() for x in (p.get("token0_address"), p.get("token1_address")) if x))
+    fee = p.get("fee_tier") or p.get("fee") or p.get("tick_spacing") or ""
     if token_key:
-        return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}"
+        return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}:{p.get('pool_id') or p.get('name') or ''}"
     return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
 
 
