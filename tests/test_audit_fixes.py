@@ -349,6 +349,66 @@ def test_aave_token_name_does_not_make_uniswap_pool_lending() -> None:
     assert classify_category({"dex": "uniswap-v3", "name": "AAVE-WETH"}) == CATEGORY_CLMM
 
 
+def test_merge_keeps_same_source_pools_apart_after_cross_source_merge() -> None:
+    from app.scanner import merge_pools
+
+    llama_a = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.0005, "source": "defillama", "pool_id": "ll:a", "name": "A", "tvl_usd": 10}
+    gecko = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.0005, "source": "geckoterminal", "pool_id": "g:a", "name": "A", "tvl_usd": 50, "token0_verified": True}
+    llama_b = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.0005, "source": "defillama", "pool_id": "ll:b", "name": "B", "tvl_usd": 9}
+    first = merge_pools([llama_a, gecko, llama_b])
+    assert len(first) == 2
+    second = merge_pools(first)
+    assert len(second) == 2
+
+
+def test_uniswap_v2_is_not_treated_as_concentrated() -> None:
+    from app.core.quote import is_concentrated_liquidity, liquidity_model
+
+    pool = {"dex": "uniswap-v2", "category": "CLMM / DEX", "name": "WETH-USDC"}
+    assert liquidity_model(pool) == "v2"
+    assert is_concentrated_liquidity(pool) is False
+    aero = {"dex": "aerodrome-v1", "category": "CLMM / DEX", "token0": "WETH", "token1": "USDC"}
+    assert liquidity_model(aero) == "v2"
+    stable = {"dex": "aerodrome-v1", "token0": "USDC", "token1": "USDT"}
+    assert liquidity_model(stable) == "stable"
+
+
+def test_v2_hedge_uses_constant_product_units() -> None:
+    prices = [
+        ("2026-12-01T00:00:00+00:00", 100.0, 1.0),
+        ("2026-12-02T00:00:00+00:00", 101.0, 1.0),
+        ("2026-12-03T00:00:00+00:00", 104.0, 1.0),
+    ]
+    out = apply_short_hedge(
+        prices=prices,
+        candles=[],
+        funding=[],
+        p_lower=50,
+        p_upper=200,
+        capital_usd=1000,
+        leverage=10,
+        fee_rate=0.0,
+        volatile_is_token0=True,
+        liquidity_model="v2",
+    )
+    # 500 USD of token0 at $100 is 5 units. After price 144, V2 inventory is 500/sqrt(144/100) wait:
+    # x = sqrt(k * px1 / px0), start x=5, y=500, k=2500. At px0=144, x=sqrt(2500/144)=4.166...
+    assert out["liquidated"] is False
+    assert abs(out["short_units_end"] - (2500 / 104) ** 0.5) < 1e-6
+    unknown = apply_short_hedge(
+        prices=prices,
+        candles=[],
+        funding=[],
+        p_lower=50,
+        p_upper=200,
+        capital_usd=1000,
+        leverage=10,
+        fee_rate=0.0,
+        liquidity_model="unknown",
+    )
+    assert unknown["status"] == "failed"
+
+
 def test_addressless_cross_source_pools_merge_but_fee_tiers_do_not() -> None:
     from app.scanner import merge_pools
 

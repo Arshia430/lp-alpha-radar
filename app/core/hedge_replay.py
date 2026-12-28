@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -192,14 +193,29 @@ def apply_short_hedge(
     leverage: float,
     fee_rate: float,
     volatile_is_token0: bool = True,
+    liquidity_model: str = "concentrated",
 ) -> dict[str, Any]:
     if len(prices) < 3:
         return {"status": "failed", "verified": False, "reason": "Need daily LP prices"}
+    if liquidity_model not in {"concentrated", "v2"}:
+        return {
+            "status": "failed",
+            "verified": False,
+            "reason": "Hedge replay is only estimated for concentrated or V2 pools",
+        }
     _, px0, px1 = prices[0]
     # Pool price stays token1 per token0. Bounds use that same quote.
     p0 = px0 / px1
-    liquidity = liquidity_from_value(capital_usd / px1, p0, p_lower, p_upper)
-    short_units = volatile_units_at_price(liquidity, p0, p_lower, p_upper, volatile_is_token0)
+    if liquidity_model == "v2":
+        x0 = (capital_usd * 0.5) / px0
+        y0 = (capital_usd * 0.5) / px1
+        invariant = x0 * y0
+        liquidity = 0.0
+        short_units = x0 if volatile_is_token0 else y0
+    else:
+        invariant = 0.0
+        liquidity = liquidity_from_value(capital_usd / px1, p0, p_lower, p_upper)
+        short_units = volatile_units_at_price(liquidity, p0, p_lower, p_upper, volatile_is_token0)
     entry_units = short_units
     entry_usd = px0 if volatile_is_token0 else px1
     liq = short_liquidation_price(entry_usd, leverage)
@@ -233,7 +249,12 @@ def apply_short_hedge(
             rate = fund_by_day.get(day)
             if rate is not None:
                 funding_pnl += short_units * vol_usd * rate
-            short_units = volatile_units_at_price(liquidity, price, p_lower, p_upper, volatile_is_token0)
+            if liquidity_model == "v2":
+                x = math.sqrt(invariant * b / a) if a > 0 else 0.0
+                y = math.sqrt(invariant * a / b) if b > 0 else 0.0
+                short_units = x if volatile_is_token0 else y
+            else:
+                short_units = volatile_units_at_price(liquidity, price, p_lower, p_upper, volatile_is_token0)
         path.append({"t": ts, "price": price, "short_units": short_units, "hedge_pnl": hedge_pnl})
         prev_usd = liq if liquidated else vol_usd
     exit_usd = prev_usd
@@ -341,6 +362,7 @@ async def replay_lp_with_hedge(
         leverage=leverage,
         fee_rate=fee_rate,
         volatile_is_token0=volatile_is_token0,
+        liquidity_model=liquidity_model(pool_meta or {"category": "CLMM / DEX"}),
     )
     notes = [
         "LP path uses daily USD marks and quoted APR, so the combined result stays unverified.",

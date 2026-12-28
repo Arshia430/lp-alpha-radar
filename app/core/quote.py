@@ -61,9 +61,44 @@ def pair_quote(
     }
 
 
+def _protocol_blob(pool: dict[str, Any]) -> str:
+    return " ".join(
+        str(pool.get(key) or "")
+        for key in ("dex", "project", "vfat_protocol_id", "vfat_farm_type", "replay_farm_type", "farm_type")
+    ).lower()
+
+
+def _is_stable_amm(pool: dict[str, Any]) -> bool:
+    blob = _protocol_blob(pool)
+    if "stable" in blob or "samm" in blob:
+        return True
+    dex = str(pool.get("dex") or pool.get("project") or "").lower()
+    if dex in {"aerodrome-v1", "velodrome", "velodrome-v1"} or dex.endswith("-v1"):
+        from app.config import is_stable
+
+        t0 = str(pool.get("token0_symbol") or pool.get("token0") or "")
+        t1 = str(pool.get("token1_symbol") or pool.get("token1") or "")
+        return bool(t0 and t1 and is_stable(t0) and is_stable(t1))
+    return False
+
+
+def _is_v2_amm(pool: dict[str, Any]) -> bool:
+    if _is_stable_amm(pool):
+        return False
+    blob = _protocol_blob(pool)
+    if any(tag in blob for tag in ("v3", "v4", "slipstream", "concentrated", "clmm")):
+        return False
+    if any(tag in blob for tag in ("v2", "volatile", "constant")):
+        return True
+    dex = str(pool.get("dex") or pool.get("project") or "").lower()
+    return dex in {"aerodrome-v1", "velodrome", "velodrome-v1", "sushiswap", "uniswap-v2"}
+
+
 def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
+    if _is_v2_amm(pool) or _is_stable_amm(pool):
+        return False
     farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").upper()
-    if any(tag in farm for tag in ("V2", "VOLATILE", "STABLE", "VAULT")) and "CONCENTRATED" not in farm and "SLIPSTREAM" not in farm:
+    if "VAULT" in farm:
         return False
     category = str(pool.get("category") or "")
     if category and not category.startswith("CLMM"):
@@ -76,13 +111,13 @@ def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
 
 
 def liquidity_model(pool: dict[str, Any]) -> str:
-    """Return concentrated, v2, or unknown."""
+    """Return concentrated, v2, stable, or unknown."""
+    if _is_stable_amm(pool):
+        return "stable"
+    if _is_v2_amm(pool):
+        return "v2"
     if is_concentrated_liquidity(pool):
         return "concentrated"
-    farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").upper()
-    dex = str(pool.get("dex") or "").lower()
-    if "V2" in farm or "v2" in dex:
-        return "v2"
     return "unknown"
 
 

@@ -58,22 +58,47 @@ def _dedupe_key(p: dict[str, Any]) -> str:
     return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
 
 
+def _member_ids(p: dict[str, Any]) -> set[str]:
+    ids = {str(x) for x in (p.get("_member_ids") or []) if x}
+    source = str(p.get("source") or "")
+    pool_id = str(p.get("pool_id") or p.get("pool_address") or "")
+    if source and pool_id:
+        ids.add(f"{source}:{pool_id}")
+    return ids
+
+
+def _same_source_conflict(prev: dict[str, Any], p: dict[str, Any]) -> bool:
+    source = str(p.get("source") or "")
+    pool_id = str(p.get("pool_id") or p.get("pool_address") or "")
+    if not source or not pool_id:
+        return False
+    for member in _member_ids(prev):
+        member_source, _, member_id = member.partition(":")
+        if member_source == source and member_id and member_id != pool_id:
+            return True
+    return False
+
+
 def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for plist in pool_lists:
         for p in plist:
-            key = _dedupe_key(p)
+            key = str(p.get("_merge_key") or _dedupe_key(p))
             prev = merged.get(key)
-            if prev and p.get("source") and p.get("source") == prev.get("source"):
-                prev_id = str(prev.get("pool_id") or prev.get("pool_address") or "")
-                next_id = str(p.get("pool_id") or p.get("pool_address") or "")
-                if prev_id and next_id and prev_id != next_id:
-                    key = f"{key}:{next_id}"
+            if prev and _same_source_conflict(prev, p):
+                pool_id = str(p.get("pool_id") or p.get("pool_address") or "")
+                key = f"{key}:{pool_id}"
             if key not in merged:
-                merged[key] = dict(p)
-                merged[key]["sources"] = [p.get("source")]
+                item = dict(p)
+                item["_merge_key"] = key
+                item["_member_ids"] = sorted(_member_ids(p))
+                item["sources"] = list(p.get("sources") or [p.get("source")])
+                merged[key] = item
             else:
-                merged[key] = merge_pool_records(merged[key], p)
+                combined = merge_pool_records(merged[key], p)
+                combined["_merge_key"] = key
+                combined["_member_ids"] = sorted(_member_ids(merged[key]) | _member_ids(p))
+                merged[key] = combined
     return list(merged.values())
 
 
