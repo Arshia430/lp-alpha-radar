@@ -116,8 +116,7 @@ def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     if str(row.get("pool_address") or "").strip() and _pair_fee_key(row) == loose
                 ]
                 # Attach an addressless row only when this pair and fee match one addressed pool.
-                unique = key not in addressed_same_pair or addressed_same_pair == [key]
-                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip() and unique and len(addressed_same_pair) <= 1:
+                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip() and addressed_same_pair in ([], [key]):
                     pending = merged.pop(loose)
                     pending["pool_address"] = addr
                     if key in merged:

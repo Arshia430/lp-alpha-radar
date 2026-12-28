@@ -416,6 +416,11 @@ def test_balancer_v2_is_not_constant_product() -> None:
     assert liquidity_model({"dex": "camelot-v2", "category": "CLMM / DEX"}) == "v2"
     assert liquidity_model({"dex": "velodrome-v2", "category": "CLMM / DEX"}) == "v2"
     assert is_concentrated_liquidity({"dex": "camelot-v2", "category": "CLMM / DEX"}) is False
+    assert liquidity_model({"dex": "pendle-v2", "category": "Yield & Vaults"}) == "unknown"
+    assert liquidity_model({"dex": "ramses-v2", "category": "CLMM / DEX", "tick_spacing": 10}) == "concentrated"
+    assert is_concentrated_liquidity({"dex": "ramses-v2", "apr_already_concentrated": True}) is True
+    assert liquidity_model({"dex": "velodrome-v2", "token0": "USDC", "token1": "USDT"}) == "stable"
+    assert liquidity_model({"dex": "velodrome-finance-v2", "token0": "USDC", "token1": "DAI"}) == "stable"
 
 
 def test_uniswap_v2_is_not_treated_as_concentrated() -> None:

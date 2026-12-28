@@ -73,7 +73,7 @@ def _is_stable_amm(pool: dict[str, Any]) -> bool:
     if "stable" in blob or "samm" in blob:
         return True
     dex = str(pool.get("dex") or pool.get("project") or "").lower()
-    if dex in {"aerodrome-v1", "velodrome", "velodrome-v1"} or dex.endswith("-v1"):
+    if dex in {"aerodrome-v1", "velodrome", "velodrome-v1", "velodrome-v2", "velodrome-finance-v2"} or dex.endswith("-v1"):
         from app.config import is_stable
 
         t0 = str(pool.get("token0_symbol") or pool.get("token0") or "")
@@ -110,15 +110,21 @@ def _is_v2_amm(pool: dict[str, Any]) -> bool:
     }
     if dex in constant_product:
         return True
-    if farm in {"v2", "volatile", "uniswap-v2"} or farm.endswith("_v2"):
-        return True
-    # An explicit v2 name that is not a concentrated or liquidity-book protocol.
-    if dex.endswith("-v2") or dex.endswith("_v2"):
+    if farm in {"v2", "volatile", "uniswap-v2"}:
         return True
     return False
 
 
+def _has_concentrated_evidence(pool: dict[str, Any]) -> bool:
+    if pool.get("apr_already_concentrated") or pool.get("tick_spacing"):
+        return True
+    farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").upper()
+    return any(tag in farm for tag in ("CONCENTRATED", "SLIPSTREAM", "CLMM"))
+
+
 def _named_v2_not_concentrated(pool: dict[str, Any]) -> bool:
+    if _has_concentrated_evidence(pool):
+        return False
     dex = str(pool.get("dex") or pool.get("project") or "").lower()
     if any(tag in dex for tag in ("v3", "v4", "slipstream")):
         return False
@@ -134,11 +140,11 @@ def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
     category = str(pool.get("category") or "")
     if category and not category.startswith("CLMM"):
         return False
-    if pool.get("apr_already_concentrated") or pool.get("tick_spacing"):
+    if _has_concentrated_evidence(pool):
         return True
     if category.startswith("CLMM"):
         return True
-    return any(tag in farm for tag in ("CONCENTRATED", "SLIPSTREAM", "CLMM"))
+    return False
 
 
 def liquidity_model(pool: dict[str, Any]) -> str:
