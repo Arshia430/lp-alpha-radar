@@ -47,6 +47,11 @@ input, select {
   color: var(--text);
   padding: 10px 12px;
 }
+input[type="checkbox"] {
+  width: auto;
+  min-height: 0;
+  padding: 0;
+}
 .btn {
   border: 1px solid var(--line);
   background: #132033;

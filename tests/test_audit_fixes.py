@@ -173,6 +173,89 @@ def test_empty_fee_list_is_zero_not_missing() -> None:
     assert missing == []
 
 
+def test_out_of_range_liquidity_conserves_value() -> None:
+    p, lo, hi = 1.20, 0.80, 1.00
+    value = 1000.0
+    liquidity = liquidity_from_value(value, p, lo, hi)
+    x = amount0_at_price(liquidity, p, lo, hi)
+    y = amount1_at_price(liquidity, p, lo, hi)
+    assert x == 0.0
+    assert abs(y - value) < 1e-6
+    p_below = 0.70
+    liquidity_below = liquidity_from_value(value, p_below, lo, hi)
+    x_below = amount0_at_price(liquidity_below, p_below, lo, hi)
+    y_below = amount1_at_price(liquidity_below, p_below, lo, hi)
+    assert y_below == 0.0
+    assert abs(x_below * p_below - value) < 1e-6
+
+
+def test_out_of_range_start_does_not_use_unscaled_apr() -> None:
+    from app.core.local_replay import replay_daily_range
+
+    p0 = 1.0
+    prices = []
+    # Start above the range, then spend most days inside it.
+    path = [1.20, 1.10, 0.95, 0.92, 0.90, 0.91, 0.93, 0.94, 0.92, 0.90]
+    for i, price in enumerate(path):
+        prices.append((f"2026-12-{i+1:02d}T00:00:00+00:00", price, 1.0))
+    out = replay_daily_range(
+        prices,
+        p_lower=0.80,
+        p_upper=1.00,
+        capital_usd=1000.0,
+        fee_apr=497.47,
+        apr_already_concentrated=True,
+        band_min_pct=-4.0,
+        band_max_pct=4.0,
+        quote_ref_price=0.90,
+    )
+    assert out["time_in_range_pct"] < 100
+    assert out["fee_apr_used"] < 497.47
+    unscaled = 1000.0 * (497.47 / 100.0) * (out["time_in_range_pct"] / 100.0) * out["days"] / 365.0
+    assert out["fees_usd"] < unscaled * 0.5
+    # Independent scale: deposited liquidity versus the quoted band at the current price.
+    chosen_l = liquidity_from_value(1.0, 1.20, 0.80, 1.00)
+    quoted_l = liquidity_from_value(1.0, 0.90, 0.90 * 0.96, 0.90 * 1.04)
+    expected_apr = 497.47 * chosen_l / quoted_l
+    assert abs(out["fee_apr_used"] - expected_apr) < 1e-3
+
+
+def test_out_of_range_scale_uses_deposited_liquidity() -> None:
+    apr, scale, rescaled = scale_apr_for_range(
+        497.47,
+        1.20,
+        0.80,
+        1.00,
+        apr_already_concentrated=True,
+        quoted_lower=1.20 * 0.96,
+        quoted_upper=1.20 * 1.04,
+        deposit_price=1.20,
+        quote_ref_price=1.20,
+    )
+    chosen_l = liquidity_from_value(1.0, 1.20, 0.80, 1.00)
+    quoted_l = liquidity_from_value(1.0, 1.20, 1.20 * 0.96, 1.20 * 1.04)
+    assert rescaled
+    assert apr != 497.47
+    assert abs(scale - chosen_l / quoted_l) < 1e-9
+    assert abs(apr - 497.47 * chosen_l / quoted_l) < 1e-6
+
+
+def test_gauge_rebalance_does_not_add_fee_and_reward() -> None:
+    from app.main import RebalanceBody, _rebalance_yield_apr
+
+    body = RebalanceBody(
+        p_now=1.0,
+        p_lower=0.8,
+        p_upper=0.9,
+        capital_usd=1000,
+        fee_apr=235.0,
+        reward_apr=235.0,
+        routes_exclusive=True,
+        yield_route="gauge",
+    )
+    assert _rebalance_yield_apr(body) == 235.0
+
+
 def test_empty_fees_do_not_fall_back_to_pending_rewards() -> None:
     portfolio = {
         "farmBalances": [

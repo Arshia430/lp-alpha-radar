@@ -306,6 +306,7 @@ async def replay_lp_with_hedge(
         concentrated_liquidity=is_concentrated_liquidity(pool_meta or {"category": "CLMM / DEX"}),
         band_min_pct=(pool_meta or {}).get("apr_band_min_pct"),
         band_max_pct=(pool_meta or {}).get("apr_band_max_pct"),
+        quote_ref_price=history[-1][1] / history[-1][2],
     )
     from app.core.rebalance import estimate_round_trip_cost
 

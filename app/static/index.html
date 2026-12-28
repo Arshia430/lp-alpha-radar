@@ -82,9 +82,9 @@
           <input id="calcLp" type="hidden" />
           <select id="calcMode"><option value="volatile_stable">volatile / stable</option><option value="volatile_volatile">volatile / volatile</option></select>
           <select id="calcExempt"><option value="none">no exempt token</option><option value="token0">exempt token0</option><option value="token1">exempt token1</option></select>
-          <input id="calcPort" type="number" value="100000" />
-          <input id="calcFree" type="number" value="100000" />
-          <input id="calcOpen" type="number" value="0" />
+          <label class="grow">Portfolio USD <input id="calcPort" type="number" value="100000" /></label>
+          <label class="grow">Free cash USD <input id="calcFree" type="number" value="100000" /></label>
+          <label class="grow">Open positions <input id="calcOpen" type="number" value="0" /></label>
           <button id="btnCalc" class="btn" type="button">Run hedge check</button>
           <button id="btnSave" class="btn good" type="button">Save to positions</button>
           <div id="goBanner" class="muted" style="margin-top:8px"></div>

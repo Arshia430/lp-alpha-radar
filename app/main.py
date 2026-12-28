@@ -451,6 +451,8 @@ class RebalanceBody(BaseModel):
     quoted_lower: float | None = None
     quoted_upper: float | None = None
     reward_apr: float = 0.0
+    routes_exclusive: bool = False
+    yield_route: str = ""
 
 
 class WalletImportBody(BaseModel):
@@ -628,6 +630,16 @@ async def api_hedge_replay(body: HedgeReplayBody) -> dict[str, Any]:
     )
 
 
+def _rebalance_yield_apr(body: RebalanceBody) -> float:
+    fee = max(0.0, float(body.fee_apr or 0))
+    reward = max(0.0, float(body.reward_apr or 0))
+    if body.routes_exclusive and body.yield_route == "gauge":
+        return reward
+    if body.routes_exclusive:
+        return fee
+    return fee + reward
+
+
 @app.post("/api/rebalance/advice")
 async def api_rebalance_advice(body: RebalanceBody) -> dict[str, Any]:
     from app.core.rebalance import advise_rebalance
@@ -639,7 +651,7 @@ async def api_rebalance_advice(body: RebalanceBody) -> dict[str, Any]:
         p_lower=body.p_lower,
         p_upper=body.p_upper,
         capital_usd=body.capital_usd,
-        fee_apr=body.fee_apr + body.reward_apr,
+        fee_apr=_rebalance_yield_apr(body),
         chain=body.chain,
         new_lower=new_lower,
         new_upper=new_upper,

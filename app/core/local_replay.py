@@ -45,6 +45,7 @@ def replay_daily_range(
     concentrated_liquidity: bool = True,
     band_min_pct: float | None = None,
     band_max_pct: float | None = None,
+    quote_ref_price: float | None = None,
 ) -> dict[str, Any]:
     """Walk daily USD marks and estimate LP fees, IL, and HODL."""
     if len(prices) < 3 or p_lower <= 0 or p_upper <= p_lower or capital_usd <= 0:
@@ -96,9 +97,11 @@ def replay_daily_range(
         )
     days = max(1, len(prices) - 1)
     time_in_range = in_range_days / len(prices) * 100.0
-    if band_min_pct is not None and band_max_pct is not None:
-        quoted_lower = p0 * (1.0 + float(band_min_pct) / 100.0)
-        quoted_upper = p0 * (1.0 + float(band_max_pct) / 100.0)
+    p_ref = quote_ref_price if quote_ref_price and quote_ref_price > 0 else prices[-1][1] / prices[-1][2]
+    px1_ref = prices[-1][2]
+    if band_min_pct is not None and band_max_pct is not None and p_ref > 0:
+        quoted_lower = p_ref * (1.0 + float(band_min_pct) / 100.0)
+        quoted_upper = p_ref * (1.0 + float(band_max_pct) / 100.0)
     fee_used, fee_scale, fee_rescaled = scale_apr_for_range(
         fee_apr,
         p0,
@@ -108,6 +111,10 @@ def replay_daily_range(
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
         concentrated_liquidity=concentrated_liquidity,
+        deposit_price=p0,
+        quote_ref_price=p_ref,
+        deposit_token1_usd=px1_0,
+        quote_token1_usd=px1_ref,
     )
     reward_used, reward_scale, reward_rescaled = scale_apr_for_range(
         reward_apr,
@@ -118,6 +125,10 @@ def replay_daily_range(
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
         concentrated_liquidity=concentrated_liquidity,
+        deposit_price=p0,
+        quote_ref_price=p_ref,
+        deposit_token1_usd=px1_0,
+        quote_token1_usd=px1_ref,
     )
     fee_usd = capital_usd * (fee_used / 100.0) * (time_in_range / 100.0) * days / 365.0
     reward_usd = capital_usd * (reward_used / 100.0) * (time_in_range / 100.0) * days / 365.0

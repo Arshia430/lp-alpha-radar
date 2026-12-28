@@ -138,10 +138,19 @@ function poolSpot(p) {
   return null;
 }
 
+function poolRouteAprs(pool) {
+  if (!pool) return { fee: 0, reward: 0 };
+  const fee = Number(pool.real_fee_apr ?? pool.direct_fee_apr ?? pool.fee_apr ?? 0);
+  const reward = Number(pool.gauge_reward_apr ?? pool.reward_apr ?? 0);
+  const exclusive = !!pool.routes_exclusive;
+  const route = String(pool.yield_route || "");
+  if (exclusive && route === "gauge") return { fee: 0, reward: reward > 0 ? reward : 0 };
+  if (exclusive) return { fee: fee > 0 ? fee : 0, reward: 0 };
+  return { fee: fee > 0 ? fee : 0, reward: reward > 0 ? reward : 0 };
+}
+
 function poolFeeApr(position) {
-  const match = poolMatch(position);
-  const apr = Number(match?.net_apr ?? match?.real_fee_apr ?? match?.fee_apr);
-  return Number.isFinite(apr) && apr > 0 ? apr : 0;
+  return poolRouteAprs(poolMatch(position)).fee;
 }
 
 function quotedBound(position, pool, side) {
@@ -466,8 +475,10 @@ async function loadPositions() {
           p_lower: p.p_lower,
           p_upper: p.p_upper,
           capital_usd: p.lp_capital_usd,
-          fee_apr: poolFeeApr(p),
-          reward_apr: Number(poolMatch(p)?.yield_route === "gauge" ? (poolMatch(p)?.reward_apr || 0) : 0),
+          fee_apr: poolRouteAprs(poolMatch(p)).fee,
+          reward_apr: poolRouteAprs(poolMatch(p)).reward,
+          routes_exclusive: !!poolMatch(p)?.routes_exclusive,
+          yield_route: poolMatch(p)?.yield_route || "",
           chain: p.chain,
           apr_already_concentrated: !!poolMatch(p)?.apr_already_concentrated,
           quoted_lower: quotedBound(p, poolMatch(p), "min"),

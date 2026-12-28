@@ -30,9 +30,21 @@ def _sqrt(x: float) -> float:
 
 
 def liquidity_from_value(V: float, P: float, P_a: float, P_b: float) -> float:
-    """L = V / (2*sqrt(P) - P/sqrt(P_b) - sqrt(P_a))"""
+    """Liquidity for value V in token1 units.
+
+    In range, V = L * (2*sqrt(P) - P/sqrt(P_b) - sqrt(P_a)).
+    Below the range the deposit is all token0: V = L * (1/sqrt(P_a) - 1/sqrt(P_b)) * P.
+    Above the range the deposit is all token1: V = L * (sqrt(P_b) - sqrt(P_a)).
+    """
+    if V <= 0 or P <= 0 or P_a <= 0 or P_b <= P_a:
+        return 0.0
     sa, sb, sp = _sqrt(P_a), _sqrt(P_b), _sqrt(P)
-    denom = 2.0 * sp - P / sb - sa
+    if P <= P_a:
+        denom = P * (1.0 / sa - 1.0 / sb)
+    elif P >= P_b:
+        denom = sb - sa
+    else:
+        denom = 2.0 * sp - P / sb - sa
     if denom <= 1e-12:
         return 0.0
     return V / denom

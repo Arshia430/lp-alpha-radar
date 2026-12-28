@@ -59,28 +59,41 @@ def scale_apr_for_range(
     quoted_lower: float | None = None,
     quoted_upper: float | None = None,
     concentrated_liquidity: bool = True,
+    deposit_price: float | None = None,
+    quote_ref_price: float | None = None,
+    deposit_token1_usd: float | None = None,
+    quote_token1_usd: float | None = None,
 ) -> tuple[float, float, bool]:
     """Return (apr_for_chosen_range, displayed_multiplier, rescaled).
 
-    VFAT average APR is already quoted for a concentrated band. Multiplying it
-    by another concentration factor would double-count. Pool-wide fee APR from
-    a concentrated-liquidity pool is scaled by the uncapped liquidity ratio.
-    Vaults and other non-CLMM yields are not scaled.
+    VFAT average APR is already quoted for a concentrated band. The chosen
+    range is scaled by actual deposited liquidity versus the quoted band's
+    liquidity at the quoted band's own reference price. A missing comparison
+    never falls back to the unscaled quoted APR. Vaults are not scaled.
     """
     if not concentrated_liquidity:
         return quoted_apr, 1.0, False
-    chosen_mult = liquidity_ratio(chosen_lower, chosen_upper, p_now)
+    p_dep = deposit_price if deposit_price and deposit_price > 0 else p_now
+    p_ref = quote_ref_price if quote_ref_price and quote_ref_price > 0 else p_now
+    v_dep = 1.0 / deposit_token1_usd if deposit_token1_usd and deposit_token1_usd > 0 else 1.0
+    v_ref = 1.0 / quote_token1_usd if quote_token1_usd and quote_token1_usd > 0 else 1.0
+    chosen_l = liquidity_from_value(v_dep, p_dep, chosen_lower, chosen_upper)
     if apr_already_concentrated and quoted_lower and quoted_upper and quoted_upper > quoted_lower:
-        quoted_mult = liquidity_ratio(quoted_lower, quoted_upper, p_now)
-        if quoted_mult > 1e-9 and chosen_mult > 0:
-            scale = chosen_mult / quoted_mult
-            return quoted_apr * scale, scale, abs(scale - 1.0) > 0.02
-        return quoted_apr, 1.0, False
+        quoted_l = liquidity_from_value(v_ref, p_ref, quoted_lower, quoted_upper)
+        if chosen_l <= 0 or quoted_l <= 0:
+            return 0.0, 0.0, True
+        scale = chosen_l / quoted_l
+        return quoted_apr * scale, scale, abs(scale - 1.0) > 0.02
     if apr_already_concentrated:
+        # The quote is already concentrated, but its reference band is missing.
         return quoted_apr, 1.0, False
-    if chosen_mult <= 0:
+    if chosen_l <= 0 or p_ref <= 0:
         return 0.0, 0.0, True
-    return quoted_apr * chosen_mult, chosen_mult, True
+    full_l = v_ref / (2.0 * math.sqrt(p_ref))
+    if full_l <= 0:
+        return 0.0, 0.0, True
+    scale = chosen_l / full_l
+    return quoted_apr * scale, scale, True
 
 
 def il_pct(price_ratio: float) -> float:
@@ -131,7 +144,10 @@ def simulate_range(
         quoted_upper=quoted_upper,
         concentrated_liquidity=concentrated_liquidity,
     )
-    daily = capital_usd * (apr_used / 100.0) / 365.0
+    earning_apr = apr_used
+    if concentrated_liquidity and (p_now <= p_lower or p_now >= p_upper):
+        earning_apr = 0.0
+    daily = capital_usd * (earning_apr / 100.0) / 365.0
     weekly = daily * 7.0
     shocks = {
         "m10": 0.90,
