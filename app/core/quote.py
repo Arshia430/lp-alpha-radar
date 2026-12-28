@@ -90,6 +90,8 @@ def _is_v2_amm(pool: dict[str, Any]) -> bool:
         return False
     dex = str(pool.get("dex") or pool.get("project") or "").lower()
     farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").lower()
+    if any(tag in dex for tag in ("balancer", "traderjoe", "trader-joe", "lb")):
+        return False
     constant_product = {
         "uniswap-v2",
         "uniswap_v2",
@@ -100,16 +102,31 @@ def _is_v2_amm(pool: dict[str, Any]) -> bool:
         "aerodrome-v1",
         "velodrome",
         "velodrome-v1",
+        "velodrome-v2",
+        "camelot-v2",
+        "camelot_v2",
+        "quickswap",
+        "quickswap-v2",
     }
     if dex in constant_product:
         return True
     if farm in {"v2", "volatile", "uniswap-v2"} or farm.endswith("_v2"):
         return True
+    # An explicit v2 name that is not a concentrated or liquidity-book protocol.
+    if dex.endswith("-v2") or dex.endswith("_v2"):
+        return True
     return False
 
 
+def _named_v2_not_concentrated(pool: dict[str, Any]) -> bool:
+    dex = str(pool.get("dex") or pool.get("project") or "").lower()
+    if any(tag in dex for tag in ("v3", "v4", "slipstream")):
+        return False
+    return dex.endswith("-v2") or dex.endswith("_v2") or "balancer" in dex or "traderjoe" in dex or "trader-joe" in dex
+
+
 def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
-    if _is_v2_amm(pool) or _is_stable_amm(pool):
+    if _is_v2_amm(pool) or _is_stable_amm(pool) or _named_v2_not_concentrated(pool):
         return False
     farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").upper()
     if "VAULT" in farm:
@@ -130,6 +147,8 @@ def liquidity_model(pool: dict[str, Any]) -> str:
         return "stable"
     if _is_v2_amm(pool):
         return "v2"
+    if _named_v2_not_concentrated(pool):
+        return "unknown"
     if is_concentrated_liquidity(pool):
         return "concentrated"
     return "unknown"

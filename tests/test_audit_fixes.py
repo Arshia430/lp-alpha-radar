@@ -392,12 +392,30 @@ def test_resolved_address_replaces_stale_merge_key() -> None:
     assert merged[0]["pool_address"] == "0xabc"
 
 
-def test_balancer_v2_is_not_constant_product() -> None:
-    from app.core.quote import liquidity_model
+def test_addressed_pool_is_not_overwritten_by_addressless_row() -> None:
+    from app.scanner import merge_pools
 
-    assert liquidity_model({"dex": "balancer_v2", "category": "CLMM / DEX"}) != "v2"
-    assert liquidity_model({"dex": "traderjoe_v2", "category": "CLMM / DEX"}) != "v2"
+    pool_a = {"chain": "eth", "pool_address": "0xaaa", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.003, "source": "vfat", "pool_id": "a", "name": "A", "tvl_usd": 10}
+    pool_b = {"chain": "eth", "pool_address": "0xbbb", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.003, "source": "vfat", "pool_id": "b", "name": "B", "tvl_usd": 9}
+    loose = {"chain": "eth", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.003, "source": "defillama", "pool_id": "ll", "name": "loose", "tvl_usd": 8}
+    pool_a2 = {"chain": "eth", "pool_address": "0xaaa", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.003, "source": "geckoterminal", "pool_id": "a2", "name": "A", "tvl_usd": 11}
+    merged = merge_pools([pool_a, pool_b, loose, pool_a2])
+    addresses = sorted(str(p.get("pool_address") or "") for p in merged if p.get("pool_address"))
+    assert "0xaaa" in addresses
+    assert "0xbbb" in addresses
+    assert addresses.count("0xaaa") == 1
+
+
+def test_balancer_v2_is_not_constant_product() -> None:
+    from app.core.quote import is_concentrated_liquidity, liquidity_model
+
+    assert liquidity_model({"dex": "balancer_v2", "category": "CLMM / DEX"}) == "unknown"
+    assert liquidity_model({"dex": "traderjoe_v2", "category": "CLMM / DEX"}) == "unknown"
+    assert is_concentrated_liquidity({"dex": "balancer_v2", "category": "CLMM / DEX"}) is False
     assert liquidity_model({"dex": "uniswap-v2"}) == "v2"
+    assert liquidity_model({"dex": "camelot-v2", "category": "CLMM / DEX"}) == "v2"
+    assert liquidity_model({"dex": "velodrome-v2", "category": "CLMM / DEX"}) == "v2"
+    assert is_concentrated_liquidity({"dex": "camelot-v2", "category": "CLMM / DEX"}) is False
 
 
 def test_uniswap_v2_is_not_treated_as_concentrated() -> None:

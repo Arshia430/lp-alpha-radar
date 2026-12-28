@@ -110,10 +110,23 @@ def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 key = _dedupe_key(p)
                 # Pull in an earlier addressless record for this same pool.
                 loose = _pair_fee_key(p)
-                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip():
+                addressed_same_pair = [
+                    row_key
+                    for row_key, row in merged.items()
+                    if str(row.get("pool_address") or "").strip() and _pair_fee_key(row) == loose
+                ]
+                # Attach an addressless row only when this pair and fee match one addressed pool.
+                unique = key not in addressed_same_pair or addressed_same_pair == [key]
+                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip() and unique and len(addressed_same_pair) <= 1:
                     pending = merged.pop(loose)
                     pending["pool_address"] = addr
-                    merged[key] = pending
+                    if key in merged:
+                        combined = merge_pool_records(merged[key], pending)
+                        combined["_merge_key"] = key
+                        combined["_member_ids"] = sorted(_member_ids(merged[key]) | _member_ids(pending))
+                        merged[key] = combined
+                    else:
+                        merged[key] = pending
             else:
                 key = str(p.get("_merge_key") or _dedupe_key(p))
                 # An addressless pool joins the addressed pool with the same pair and fee.
