@@ -44,3 +44,6 @@ def fast_background_scan(monkeypatch):
             raise
 
     monkeypatch.setattr("app.main._refresh_loop", fast_loop)
+    monkeypatch.setenv("NTFY_DISABLE_LOOP", "true")
+    monkeypatch.setenv("NTFY_DRY_RUN", "true")
+    monkeypatch.setenv("NTFY_ENABLED", "false")

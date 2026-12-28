@@ -1,7 +1,8 @@
 """vfat.io farm scanner.
 
-Primary source: paged ``/v4/yield-opportunities``.
-Fallback: streamed ``/v4/farms`` per chain.
+Primary source: one paged ``/v4/yield-opportunities`` request per chain.
+``/v4/farms`` is used only when opportunities fail without a rate limit and
+no recent good snapshot exists.
 
 Direct LP fees and staked gauge rewards are stored as separate routes.
 """
@@ -30,8 +31,11 @@ _MIN_TVL_API = 50  # VFAT minTVL is thousands of USD.
 _PAGE_SIZE = 50
 _PAGES_BY_APR = 2
 _PAGES_BY_TVL = 1
-_PER_CHAIN_CAP = 80
-_CHAIN_CONCURRENCY = 3
+_PER_CHAIN_CAP = 120
+_CHAIN_CONCURRENCY = 2
+_CHAIN_CACHE: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+_WAIT_BUDGET_S = 90.0
+_CHAIN_CACHE_TTL_S = 20 * 60
 _READ_BUDGET_S = 40.0
 _MAX_ROUTE_APR = 5000.0
 
@@ -622,7 +626,7 @@ async def _fetch_opportunities_page(
         }
     )
     url = f"https://api.vfat.io/v4/yield-opportunities?{query}"
-    data, err = await safe_get_json_detail(url, retries=2, backoff_s=1.5, timeout_s=20.0)
+    data, err = await safe_get_json_detail(url, retries=1, backoff_s=1.5, timeout_s=20.0)
     if err or not isinstance(data, dict):
         return [], err or "invalid yield-opportunities payload", {}
     items = data.get("items")
@@ -640,14 +644,17 @@ async def _fetch_opportunities_page(
 async def _fetch_chain_opportunities(chain_id: int) -> tuple[list[dict[str, Any]], str | None]:
     kept: dict[str, dict[str, Any]] = {}
     errors: list[str] = []
-    pages = [("apr", p) for p in range(1, _PAGES_BY_APR + 1)] + [("tvl", p) for p in range(1, _PAGES_BY_TVL + 1)]
+    pages = [("tvl", p) for p in range(1, _PAGES_BY_TVL + 1)] + [("apr", p) for p in range(1, _PAGES_BY_APR + 1)]
+    if not pages:
+        pages = [("apr", 1)]
     for sort_key, page in pages:
         batch, err, meta = await _fetch_opportunities_page(chain_id, page, sort_key)
         if err:
             errors.append(err)
             if not kept:
                 return [], err
-            break
+            # Keep high-TVL rows already fetched and continue the other sort.
+            continue
         for rec in batch:
             key = str(rec.get("pool_address") or rec.get("pool_id") or "").lower()
             prev = kept.get(key)
@@ -657,20 +664,33 @@ async def _fetch_chain_opportunities(chain_id: int) -> tuple[list[dict[str, Any]
             if sort_key == "apr":
                 break
     rows = list(kept.values())
-    rows.sort(key=lambda p: -_num(p.get("total_real_apr")))
+    by_apr = sorted(rows, key=lambda p: -_num(p.get("total_real_apr")))
+    by_tvl = sorted(rows, key=lambda p: -_num(p.get("tvl_usd")))
+    picked: dict[str, dict[str, Any]] = {}
+    for rec in by_apr[:_PER_CHAIN_CAP] + by_tvl[:_PER_CHAIN_CAP]:
+        key = str(rec.get("pool_address") or rec.get("pool_id") or "").lower()
+        picked[key] = rec
+    rows = list(picked.values())
     if not rows:
         return [], errors[0] if errors else f"no opportunities parsed for chain {chain_id}"
-    return rows[:_PER_CHAIN_CAP], ("; ".join(errors) if errors else None)
+    return rows, ("; ".join(errors) if errors else None)
 
 
 async def _fetch_chain_farms(chain_id: int) -> tuple[list[dict[str, Any]], str | None]:
     """Stream farms and keep only small records. The raw JSON is never held whole."""
     url = f"https://api.vfat.io/v4/farms?chainId={chain_id}"
+    from app.clients.rate_limit import cooldown_remaining, note_rate_limit
+
+    if cooldown_remaining(url) > 0:
+        return [], f"HTTP 429 cooldown for {url}"
     kept: list[dict[str, Any]] = []
     pump = _FarmPump()
     try:
         client = await get_client()
         async with client.stream("GET", url, timeout=httpx.Timeout(50.0, connect=10.0)) as resp:
+            if resp.status_code == 429:
+                note_rate_limit(url, resp.headers.get("Retry-After"))
+                return [], f"HTTP 429 for {url}"
             if resp.status_code >= 400:
                 return [], f"HTTP {resp.status_code} for {url}"
             loop = asyncio.get_running_loop()
@@ -694,30 +714,80 @@ async def _fetch_chain_farms(chain_id: int) -> tuple[list[dict[str, Any]], str |
     return merged[:_PER_CHAIN_CAP], None
 
 
+def _cached_chain(chain_id: int) -> list[dict[str, Any]]:
+    cached = _CHAIN_CACHE.get(chain_id)
+    if not cached:
+        return []
+    ts, rows = cached
+    if time_age(ts) > _CHAIN_CACHE_TTL_S:
+        return []
+    stale_rows = []
+    for row in rows:
+        item = dict(row)
+        item["stale"] = True
+        item["stale_source"] = "vfat"
+        stale_rows.append(item)
+    return stale_rows
+
+
+def time_age(ts: float) -> float:
+    import time
+
+    return time.time() - ts
+
+
+def _remember_chain(chain_id: int, rows: list[dict[str, Any]]) -> None:
+    import time
+
+    _CHAIN_CACHE[chain_id] = (time.time(), [dict(r) for r in rows])
+
+
+def _is_rate_limited(err: str | None) -> bool:
+    text = (err or "").lower()
+    return "429" in text or "cooldown" in text
+
+
 async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None, str]:
     rows, err = await _fetch_chain_opportunities(chain_id)
+    cached = _cached_chain(chain_id)
+    if not rows and cached:
+        return cached, f"stale cache after {err}", "stale-cache"
+    if not rows and _is_rate_limited(err):
+        from app.clients.rate_limit import cooldown_remaining
+
+        wait = cooldown_remaining("https://api.vfat.io/")
+        global _WAIT_BUDGET_S
+        if 0 < wait <= _WAIT_BUDGET_S:
+            await asyncio.sleep(wait)
+            _WAIT_BUDGET_S -= wait
+            rows, err = await _fetch_chain_opportunities(chain_id)
     if rows:
+        _remember_chain(chain_id, rows)
         note = f"opportunities partial: {err}" if err else None
         return rows, note, "yield-opportunities"
+    cached = _cached_chain(chain_id)
+    if cached:
+        return cached, f"stale cache after {err}", "stale-cache"
+    if _is_rate_limited(err):
+        return [], err, "none"
     farm_rows, farm_err = await _fetch_chain_farms(chain_id)
     if farm_rows:
+        _remember_chain(chain_id, farm_rows)
         return farm_rows, f"fallback farms after {err}", "farms"
     return [], farm_err or err, "none"
 
 
 async def scan_vfat() -> tuple[list[dict[str, Any]], str | None]:
-    global _last_scan_error, _last_scan_count, _last_scan_detail
+    global _last_scan_error, _last_scan_count, _last_scan_detail, _WAIT_BUDGET_S
+    _WAIT_BUDGET_S = 90.0
     pools: list[dict[str, Any]] = []
     errors: list[str] = []
     sources: dict[str, str] = {}
-    sem = asyncio.Semaphore(_CHAIN_CONCURRENCY)
-
-    async def _one(chain_id: int) -> tuple[int, list[dict[str, Any]], str | None, str]:
-        async with sem:
-            rows, err, src = await _fetch_chain(chain_id)
-            return chain_id, rows, err, src
-
-    results = await asyncio.gather(*[_one(cid) for cid in VFAT_CHAIN_IDS])
+    results = []
+    for cid in VFAT_CHAIN_IDS:
+        rows, err, src = await _fetch_chain(cid)
+        results.append((cid, rows, err, src))
+        await asyncio.sleep(1.2)
     for chain_id, batch, err, src in results:
         sources[str(chain_id)] = src
         if err:

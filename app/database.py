@@ -38,6 +38,8 @@ def _migrate_positions(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE positions ADD COLUMN quote_ticker TEXT DEFAULT 'USD'")
     if "base_ticker" not in cols:
         conn.execute("ALTER TABLE positions ADD COLUMN base_ticker TEXT DEFAULT ''")
+    if "pool_address" not in cols:
+        conn.execute("ALTER TABLE positions ADD COLUMN pool_address TEXT DEFAULT ''")
 
 
 def init_db() -> None:
@@ -64,6 +66,7 @@ def init_db() -> None:
                 leverage REAL DEFAULT 10,
                 entry_price REAL,
                 portfolio_total_usd REAL,
+                pool_address TEXT DEFAULT '',
                 created_at TEXT DEFAULT (datetime('now'))
             )
             """
@@ -76,6 +79,14 @@ def init_db() -> None:
                 pool_id TEXT UNIQUE,
                 payload TEXT,
                 created_at TEXT DEFAULT (datetime('now'))
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS alert_log (
+                alert_key TEXT PRIMARY KEY,
+                sent_at TEXT DEFAULT (datetime('now'))
             )
             """
         )
@@ -103,6 +114,7 @@ class PositionRow:
     quote_ticker: str = "USD"
     base_ticker: str = ""
     created_at: str | None = None
+    pool_address: str = ""
 
 
 def row_to_position(row: sqlite3.Row) -> dict[str, Any]:
@@ -110,6 +122,7 @@ def row_to_position(row: sqlite3.Row) -> dict[str, Any]:
     d["volatile_is_token0"] = bool(d.get("volatile_is_token0", 1))
     d.setdefault("quote_ticker", "USD")
     d.setdefault("base_ticker", d.get("hedge_ticker") or "")
+    d.setdefault("pool_address", "")
     return d
 
 
@@ -127,8 +140,8 @@ def insert_position(p: PositionRow) -> int:
                 name, pair, chain, dex, mode, exempt_token,
                 lp_capital_usd, p_lower, p_upper, volatile_is_token0,
                 current_short_units, hedge_ticker, base_ticker, quote_ticker,
-                hedge_venue, leverage, entry_price, portfolio_total_usd
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                hedge_venue, leverage, entry_price, portfolio_total_usd, pool_address
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 p.name,
@@ -149,6 +162,7 @@ def insert_position(p: PositionRow) -> int:
                 p.leverage,
                 p.entry_price,
                 p.portfolio_total_usd,
+                p.pool_address,
             ),
         )
         return int(cur.lastrowid)
@@ -170,6 +184,7 @@ def update_position(position_id: int, fields: dict[str, Any]) -> bool:
         "quote_ticker",
         "base_ticker",
         "hedge_ticker",
+        "pool_address",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
     if not updates:
@@ -179,3 +194,11 @@ def update_position(position_id: int, fields: dict[str, Any]) -> bool:
     with get_conn() as conn:
         cur = conn.execute(f"UPDATE positions SET {cols} WHERE id = ?", vals)
         return cur.rowcount > 0
+
+
+def record_alert(alert_key: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO alert_log (alert_key, sent_at) VALUES (?, datetime('now'))",
+            (alert_key,),
+        )

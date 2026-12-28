@@ -219,6 +219,25 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Merge two pool dicts. Measured vfat/DefiLlama yields beat a Gecko estimate."""
     if richness_score(b) > richness_score(a):
         a, b = b, a
+    a0 = str(a.get("token0_address") or "").lower()
+    a1 = str(a.get("token1_address") or "").lower()
+    b0 = str(b.get("token0_address") or "").lower()
+    b1 = str(b.get("token1_address") or "").lower()
+    if a0 and a1 and b0 == a1 and b1 == a0:
+        b = dict(b)
+        for left, right in (
+            ("token0_address", "token1_address"),
+            ("token0_symbol", "token1_symbol"),
+            ("token0", "token1"),
+            ("token0_price_usd", "token1_price_usd"),
+        ):
+            b[left], b[right] = b.get(right), b.get(left)
+        if b.get("apr_band_min_pct") is not None and b.get("apr_band_max_pct") is not None:
+            old_min = float(b["apr_band_min_pct"]) / 100.0
+            old_max = float(b["apr_band_max_pct"]) / 100.0
+            if old_min > -0.999 and old_max > -0.999:
+                b["apr_band_min_pct"] = (1.0 / (1.0 + old_max) - 1.0) * 100.0
+                b["apr_band_max_pct"] = (1.0 / (1.0 + old_min) - 1.0) * 100.0
     out = dict(a)
     for k, v in b.items():
         if v is None or v == "" or v == 0:

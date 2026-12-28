@@ -18,7 +18,8 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     hedge = await perps.get_mark_funding(str(base_ticker))
     base_mark = float(hedge.get("mark_px") or row.get("entry_price") or 0)
     quote_mark = 1.0
-    if mode == "volatile_volatile" and quote_ticker != "USD":
+    quote: dict = {}
+    if mode == "volatile_volatile" and quote_ticker != "USD" and "/" not in quote_ticker:
         q = await perps.get_mark_funding(str(quote_ticker))
         quote_mark = float(q.get("mark_px") or 0)
         p_now = live_ratio_price(base_mark, quote_mark, float(row.get("entry_price") or 0))
@@ -26,18 +27,58 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     else:
         p_now = base_mark
         pricing_mode = "usd"
+    quote_ticker = str(row.get("quote_ticker") or "")
+    if "/" in quote_ticker and row.get("pool_address"):
+        from app.cache import get_cached_pools
+        from app.core.quote import pair_quote
+
+        pool = next(
+            (
+                p
+                for p in get_cached_pools()
+                if str(p.get("pool_address") or "").lower() == str(row.get("pool_address") or "").lower()
+            ),
+            None,
+        )
+        quote = pair_quote(pool or {})
+        if (not quote.get("available")) and pool and pool.get("token0_address") and pool.get("token1_address"):
+            from app.core.ranges import load_price_history
+
+            history, _ = await load_price_history(
+                str(pool.get("chain") or row.get("chain") or ""),
+                str(pool.get("token0_address")),
+                str(pool.get("token1_address")),
+                7,
+            )
+            quote = pair_quote(pool, history)
+        if quote.get("available") and quote.get("price"):
+            p_now = float(quote["price"])
+            pricing_mode = "pair"
+    token0_usd = float((quote or {}).get("token0_usd") or 0) if isinstance(quote, dict) else 0.0
+    token1_usd = float((quote or {}).get("token1_usd") or 0) if isinstance(quote, dict) else 0.0
+    capital = float(row["lp_capital_usd"])
+    volatile_is_token0 = bool(row.get("volatile_is_token0", True))
+    volatile_usd = token0_usd if volatile_is_token0 else token1_usd
+    if volatile_usd <= 0:
+        # quote_mark defaults to 1.0 and is not a USD price for a missing pair quote.
+        volatile_usd = base_mark if base_mark > 0 else 0.0
     inputs = V3PositionInputs(
-        lp_value_usd=float(row["lp_capital_usd"]),
+        lp_value_usd=(capital / token1_usd) if token1_usd > 0 else capital,
         p_now=p_now,
         p_a=float(row["p_lower"]),
         p_b=float(row["p_upper"]),
-        volatile_is_token0=bool(row.get("volatile_is_token0", True)),
+        volatile_is_token0=volatile_is_token0,
         mode=mode,  # type: ignore[arg-type]
         exempt_token=row.get("exempt_token", "none"),  # type: ignore[arg-type]
+        volatile_usd=volatile_usd,
+        capital_usd=capital,
+        token0_usd=token0_usd,
+        token1_usd=token1_usd,
     )
     snap = v3_math.compute_hedge_snapshot(
         inputs, float(row.get("current_short_units") or 0), float(row.get("leverage") or 10)
     )
+    liquidation_price = snap.liquidation_price
     target = float(snap.short_units)
     current = float(row.get("current_short_units") or 0)
     delta = target - current
@@ -52,8 +93,14 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     status = v3_math.range_status(p_now, inputs.p_a, inputs.p_b)
     funding = float(hedge.get("funding_apr") or 0)
     alerts: list[str] = []
+    nearest = min(
+        abs(p_now - inputs.p_a) / p_now * 100 if p_now else 0,
+        abs(inputs.p_b - p_now) / p_now * 100 if p_now else 0,
+    )
     if status == "OUT OF RANGE":
         alerts.append("OUT OF RANGE — rebalance LP or hedge")
+    elif status.startswith("NEAR") or nearest <= 1.5:
+        alerts.append(f"NEAR RANGE BOUND — {nearest:.2f}% from the closest edge")
     if snap.delta_drift_pct > DELTA_DRIFT_ALERT:
         alerts.append(f"Delta drift {snap.delta_drift_pct:.1f}% > {DELTA_DRIFT_ALERT}%")
     if funding < FUNDING_WARN_APR:
@@ -66,6 +113,7 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     return {
         **row,
         "mark_px": p_now,
+        "liquidation_price": liquidation_price,
         "base_mark": base_mark,
         "quote_mark": quote_mark,
         "pricing_mode": pricing_mode,

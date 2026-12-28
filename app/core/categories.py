@@ -59,10 +59,15 @@ LENDING_KEYWORDS: tuple[str, ...] = (
 
 
 def _blob(pool: dict[str, Any]) -> str:
+    """Protocol and pool type only. Pair names contain token symbols such as AAVE."""
     return " ".join(
         [
             str(pool.get("dex") or ""),
-            str(pool.get("name") or ""),
+            str(pool.get("protocol") or ""),
+            str(pool.get("vfat_protocol_id") or ""),
+            str(pool.get("vfat_farm_type") or ""),
+            str(pool.get("replay_farm_type") or ""),
+            str(pool.get("project") or ""),
             str(pool.get("source") or ""),
             str(pool.get("pool_meta") or ""),
         ]

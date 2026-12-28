@@ -11,7 +11,7 @@ from app import scanner
 
 logger = logging.getLogger("lp_alpha.cache")
 
-REFRESH_INTERVAL_SEC = 90
+REFRESH_INTERVAL_SEC = 180
 
 SCAN_CACHE: dict[str, Any] = {
     "pools": [],

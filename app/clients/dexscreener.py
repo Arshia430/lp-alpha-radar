@@ -52,8 +52,20 @@ async def resolve_pool(pool: dict[str, Any]) -> dict[str, Any]:
             data, err = await safe_get_json_detail(url)
         if not err and isinstance(data, dict):
             pairs = data.get("pairs") or []
-            if pairs and isinstance(pairs, list):
-                best = max(pairs, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
+            matched = []
+            want = {str(t0).lower(), str(t1).lower()}
+            for pair in pairs if isinstance(pairs, list) else []:
+                if not isinstance(pair, dict):
+                    continue
+                if not _chain_matches(chain, str(pair.get("chainId") or "")):
+                    continue
+                base = str((pair.get("baseToken") or {}).get("address") or "").lower()
+                quote = str((pair.get("quoteToken") or {}).get("address") or "").lower()
+                if {base, quote} != want:
+                    continue
+                matched.append(pair)
+            if matched:
+                best = max(matched, key=lambda x: float((x.get("liquidity") or {}).get("usd") or 0))
                 paddr = best.get("pairAddress") or ""
                 if is_valid_pool_contract(chain, paddr):
                     return _apply_pair(pool, best, paddr)
@@ -78,8 +90,20 @@ def _apply_pair(pool: dict[str, Any], pair: dict[str, Any], addr: str) -> dict[s
     quote = pair.get("quoteToken") or {}
     if base.get("address"):
         out["token0_address"] = base["address"]
+        if base.get("symbol"):
+            out["token0_symbol"] = str(base["symbol"]).upper()
+            out["token0"] = out["token0_symbol"]
     if quote.get("address"):
         out["token1_address"] = quote["address"]
+        if quote.get("symbol"):
+            out["token1_symbol"] = str(quote["symbol"]).upper()
+            out["token1"] = out["token1_symbol"]
+    price_usd = pair.get("priceUsd")
+    try:
+        if price_usd and out.get("token1_symbol"):
+            out["token0_price_usd"] = float(price_usd)
+    except (TypeError, ValueError):
+        pass
     return out
 
 
@@ -265,8 +289,12 @@ async def enrich_defillama_clmm(pools: list[dict[str, Any]], limit: int = 40) ->
     if not targets:
         return pools
     resolved = await asyncio.gather(*[resolve_pool(dict(p)) for p in targets], return_exceptions=True)
-    by_id = {p.get("pool_id"): p for p in pools}
+    by_id = {}
+    for p in pools:
+        key = p.get("pool_id") or f"{p.get('chain')}:{p.get('pool_address') or p.get('name')}"
+        by_id[key] = p
     for orig, res in zip(targets, resolved):
         if isinstance(res, dict):
-            by_id[orig.get("pool_id")] = res
+            key = orig.get("pool_id") or f"{orig.get('chain')}:{orig.get('pool_address') or orig.get('name')}"
+            by_id[key] = res
     return list(by_id.values())

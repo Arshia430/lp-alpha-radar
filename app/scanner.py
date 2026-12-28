@@ -33,6 +33,7 @@ from app.config import (
     is_ve33_dex,
 )
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
+from app.core.quote import is_concentrated_liquidity, liquidity_model
 from app.core.pool_intel import build_verified_links, merge_pool_records, passes_phantom_filter
 from app.core.quality import assess_quality
 from app.core.validators import is_valid_pool_contract
@@ -47,22 +48,105 @@ from app.core.risk_engine import (
 
 
 def _dedupe_key(p: dict[str, Any]) -> str:
-    addr = (p.get("pool_address") or "").lower()
-    if addr.startswith("0x"):
-        return f"{p.get('chain','')}:{addr}"
+    addr = str(p.get("pool_address") or "").strip()
+    if addr:
+        return f"{p.get('chain','')}:{addr.lower() if addr.startswith('0x') else addr}"
+    token_key = ",".join(sorted(str(x).lower() for x in (p.get("token0_address"), p.get("token1_address")) if x))
+    fee = p.get("fee_tier") or p.get("fee") or p.get("tick_spacing") or ""
+    if token_key:
+        return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}"
     return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
+
+
+def _member_ids(p: dict[str, Any]) -> set[str]:
+    ids = {str(x) for x in (p.get("_member_ids") or []) if x}
+    source = str(p.get("source") or "")
+    pool_id = str(p.get("pool_id") or p.get("pool_address") or "")
+    if source and pool_id:
+        ids.add(f"{source}:{pool_id}")
+    return ids
+
+
+def _same_source_conflict(prev: dict[str, Any], p: dict[str, Any]) -> bool:
+    source = str(p.get("source") or "")
+    pool_id = str(p.get("pool_id") or p.get("pool_address") or "")
+    if not source or not pool_id:
+        return False
+    for member in _member_ids(prev):
+        member_source, _, member_id = member.partition(":")
+        if member_source == source and member_id and member_id != pool_id:
+            return True
+    return False
+
+
+def _pair_fee_key(p: dict[str, Any]) -> str:
+    token_key = ",".join(sorted(str(x).lower() for x in (p.get("token0_address"), p.get("token1_address")) if x))
+    fee = p.get("fee_tier") or p.get("fee") or p.get("tick_spacing") or ""
+    if not token_key:
+        return ""
+    return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}"
+
+
+def _address_key_for_addressless(merged: dict[str, dict[str, Any]], p: dict[str, Any]) -> str | None:
+    want = _pair_fee_key(p)
+    if not want:
+        return None
+    matches = []
+    for key, row in merged.items():
+        addr = str(row.get("pool_address") or "").strip()
+        if addr and _pair_fee_key(row) == want:
+            matches.append(key)
+    if len(matches) == 1:
+        return matches[0]
+    return None
 
 
 def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for plist in pool_lists:
         for p in plist:
-            key = _dedupe_key(p)
-            if key not in merged:
-                merged[key] = dict(p)
-                merged[key]["sources"] = [p.get("source")]
+            addr = str(p.get("pool_address") or "").strip()
+            if addr:
+                key = _dedupe_key(p)
+                # Pull in an earlier addressless record for this same pool.
+                loose = _pair_fee_key(p)
+                addressed_same_pair = [
+                    row_key
+                    for row_key, row in merged.items()
+                    if str(row.get("pool_address") or "").strip() and _pair_fee_key(row) == loose
+                ]
+                # Attach an addressless row only when this pair and fee match one addressed pool.
+                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip() and addressed_same_pair in ([], [key]):
+                    pending = merged.pop(loose)
+                    pending["pool_address"] = addr
+                    if key in merged:
+                        combined = merge_pool_records(merged[key], pending)
+                        combined["_merge_key"] = key
+                        combined["_member_ids"] = sorted(_member_ids(merged[key]) | _member_ids(pending))
+                        merged[key] = combined
+                    else:
+                        merged[key] = pending
             else:
-                merged[key] = merge_pool_records(merged[key], p)
+                key = str(p.get("_merge_key") or _dedupe_key(p))
+                # An addressless pool joins the addressed pool with the same pair and fee.
+                address_key = _address_key_for_addressless(merged, p)
+                if address_key:
+                    key = address_key
+            prev = merged.get(key)
+            if prev and not addr and _same_source_conflict(prev, p):
+                pool_id = str(p.get("pool_id") or "")
+                key = f"{key}:{pool_id}"
+            if key not in merged:
+                item = dict(p)
+                item["_merge_key"] = key
+                item["_member_ids"] = sorted(_member_ids(p))
+                item["sources"] = list(p.get("sources") or [p.get("source")])
+                merged[key] = item
+            else:
+                combined = merge_pool_records(merged[key], p)
+                combined["_merge_key"] = key
+                combined["_member_ids"] = sorted(_member_ids(merged[key]) | _member_ids(p))
+                merged[key] = combined
     return list(merged.values())
 
 
@@ -323,6 +407,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "prior_week_apr": p.get("prior_week_apr"),
             "apr_vs_prior_week": p.get("apr_vs_prior_week"),
             "apr_already_concentrated": bool(p.get("apr_already_concentrated")),
+            "concentrated_liquidity": is_concentrated_liquidity(p),
+            "liquidity_model": liquidity_model(p),
         }
     )
     return out
@@ -342,7 +428,7 @@ async def scan_all_with_status(
     gt_task = geckoterminal.scan_geckoterminal(
         volume_only=True,
         max_networks=(2 if verify_gate else 3) if fast else geckoterminal._MAX_GECKO_NETWORKS,
-        skip_network_discovery=fast or verify_gate,
+        skip_network_discovery=True,
     )
     ll_task = (
         _empty_defillama()
@@ -372,6 +458,7 @@ async def scan_all_with_status(
         p.setdefault("category", classify_category(p))
     if not fast:
         pools = await dexscreener.enrich_defillama_clmm(pools, limit=50)
+        pools = merge_pools(pools)
     if fast:
         pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:90]
     enriched: list[dict[str, Any]] = []

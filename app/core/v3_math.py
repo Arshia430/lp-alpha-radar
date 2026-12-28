@@ -21,6 +21,10 @@ class V3PositionInputs:
     volatile_is_token0: bool = True
     mode: Mode = "volatile_stable"
     exempt_token: Exempt = "none"
+    volatile_usd: float = 0.0
+    capital_usd: float = 0.0
+    token0_usd: float = 0.0
+    token1_usd: float = 0.0
 
 
 def _sqrt(x: float) -> float:
@@ -30,9 +34,21 @@ def _sqrt(x: float) -> float:
 
 
 def liquidity_from_value(V: float, P: float, P_a: float, P_b: float) -> float:
-    """L = V / (2*sqrt(P) - P/sqrt(P_b) - sqrt(P_a))"""
+    """Liquidity for value V in token1 units.
+
+    In range, V = L * (2*sqrt(P) - P/sqrt(P_b) - sqrt(P_a)).
+    Below the range the deposit is all token0: V = L * (1/sqrt(P_a) - 1/sqrt(P_b)) * P.
+    Above the range the deposit is all token1: V = L * (sqrt(P_b) - sqrt(P_a)).
+    """
+    if V <= 0 or P <= 0 or P_a <= 0 or P_b <= P_a:
+        return 0.0
     sa, sb, sp = _sqrt(P_a), _sqrt(P_b), _sqrt(P)
-    denom = 2.0 * sp - P / sb - sa
+    if P <= P_a:
+        denom = P * (1.0 / sa - 1.0 / sb)
+    elif P >= P_b:
+        denom = sb - sa
+    else:
+        denom = 2.0 * sp - P / sb - sa
     if denom <= 1e-12:
         return 0.0
     return V / denom
@@ -66,7 +82,8 @@ def volatile_units_at_price(
 ) -> float:
     if volatile_is_token0:
         return amount0_at_price(L, P, P_a, P_b)
-    return amount1_at_price(L, P, P_a, P_b) / P if P > 0 else 0.0
+    # P is token1 per token0, so token1 inventory is already the volatile amount.
+    return amount1_at_price(L, P, P_a, P_b)
 
 
 def hedge_units(
@@ -124,6 +141,7 @@ class RebalanceStep:
     delta_units: float
     action: str
     highlight: bool = False
+    target_short_usd: float = 0.0
 
 
 def build_rebalance_ladder(
@@ -153,6 +171,10 @@ def build_rebalance_ladder(
             action = "Increase Short"
         else:
             action = "Partial Reduce-Only Close"
+        if inputs.volatile_is_token0:
+            step_usd = (inputs.token1_usd * price) if inputs.token1_usd > 0 else price
+        else:
+            step_usd = (inputs.token0_usd / price) if inputs.token0_usd > 0 and price > 0 else inputs.volatile_usd
         ladder.append(
             RebalanceStep(
                 step=i + 1,
@@ -160,6 +182,7 @@ def build_rebalance_ladder(
                 target_short_units=target,
                 delta_units=delta,
                 action=action,
+                target_short_usd=target * step_usd,
             )
         )
         prev_short = target
@@ -208,12 +231,12 @@ def compute_hedge_snapshot(
     short_u = hedge_units(
         v_units, inputs.mode, inputs.exempt_token, inputs.volatile_is_token0
     )
-    short_usd = short_u * inputs.p_now
+    volatile_px = inputs.volatile_usd if inputs.volatile_usd > 0 else inputs.p_now
+    short_usd = short_u * volatile_px
     margin = short_usd / leverage if leverage > 0 else 0.0
-    liq = short_liquidation_price(inputs.p_now, leverage)
-    drift = delta_drift_pct(
-        inputs.lp_value_usd, inputs.p_now, short_u, current_short_units
-    )
+    liq = short_liquidation_price(volatile_px, leverage)
+    capital = inputs.capital_usd if inputs.capital_usd > 0 else inputs.lp_value_usd
+    drift = delta_drift_pct(capital, volatile_px, short_u, current_short_units)
     return HedgeSnapshot(
         liquidity=L,
         volatile_units=v_units,
