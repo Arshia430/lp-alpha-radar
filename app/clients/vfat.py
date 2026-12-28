@@ -34,6 +34,7 @@ _PAGES_BY_TVL = 1
 _PER_CHAIN_CAP = 120
 _CHAIN_CONCURRENCY = 2
 _CHAIN_CACHE: dict[int, tuple[float, list[dict[str, Any]]]] = {}
+_WAIT_BUDGET_S = 90.0
 _CHAIN_CACHE_TTL_S = 20 * 60
 _READ_BUDGET_S = 40.0
 _MAX_ROUTE_APR = 5000.0
@@ -748,13 +749,17 @@ def _is_rate_limited(err: str | None) -> bool:
 
 async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None, str]:
     rows, err = await _fetch_chain_opportunities(chain_id)
+    cached = _cached_chain(chain_id)
+    if not rows and cached:
+        return cached, f"stale cache after {err}", "stale-cache"
     if not rows and _is_rate_limited(err):
         from app.clients.rate_limit import cooldown_remaining
 
         wait = cooldown_remaining("https://api.vfat.io/")
-        # A shorter sleep ends before the host cooldown and the retry cannot succeed.
-        if 0 < wait <= 90:
+        global _WAIT_BUDGET_S
+        if 0 < wait <= _WAIT_BUDGET_S:
             await asyncio.sleep(wait)
+            _WAIT_BUDGET_S -= wait
             rows, err = await _fetch_chain_opportunities(chain_id)
     if rows:
         _remember_chain(chain_id, rows)
@@ -773,7 +778,8 @@ async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None,
 
 
 async def scan_vfat() -> tuple[list[dict[str, Any]], str | None]:
-    global _last_scan_error, _last_scan_count, _last_scan_detail
+    global _last_scan_error, _last_scan_count, _last_scan_detail, _WAIT_BUDGET_S
+    _WAIT_BUDGET_S = 90.0
     pools: list[dict[str, Any]] = []
     errors: list[str] = []
     sources: dict[str, str] = {}

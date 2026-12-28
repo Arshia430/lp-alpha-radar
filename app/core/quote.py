@@ -75,6 +75,17 @@ def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
     return any(tag in farm for tag in ("CONCENTRATED", "SLIPSTREAM", "CLMM"))
 
 
+def liquidity_model(pool: dict[str, Any]) -> str:
+    """Return concentrated, v2, or unknown."""
+    if is_concentrated_liquidity(pool):
+        return "concentrated"
+    farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").upper()
+    dex = str(pool.get("dex") or "").lower()
+    if "V2" in farm or "v2" in dex:
+        return "v2"
+    return "unknown"
+
+
 def quoted_price_band(pool: dict[str, Any], p_now: float) -> tuple[float | None, float | None]:
     """Convert the pool's quoted APR band into absolute pair prices."""
     if p_now <= 0 or pool.get("apr_band_min_pct") is None or pool.get("apr_band_max_pct") is None:

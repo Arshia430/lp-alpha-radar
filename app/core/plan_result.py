@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from app.core.calculator import simulate_range
@@ -127,6 +128,7 @@ def shock_scenarios(
     token0_usd: float | None = None,
     token1_usd: float | None = None,
     concentrated_liquidity: bool = True,
+    liquidity_model: str = "concentrated",
 ) -> dict[str, Any]:
     sim = simulate_range(
         capital_usd,
@@ -151,7 +153,7 @@ def shock_scenarios(
         liquidity = liquidity_from_value(capital_usd / px1, p_now, p_lower, p_upper)
         x0 = amount0_at_price(liquidity, p_now, p_lower, p_upper)
         y0 = amount1_at_price(liquidity, p_now, p_lower, p_upper)
-    elif px0 > 0 and px1 > 0 and not concentrated_liquidity:
+    elif px0 > 0 and px1 > 0 and liquidity_model == "v2":
         x0 = (capital_usd * 0.5) / px0
         y0 = (capital_usd * 0.5) / px1
         liquidity = 1.0
@@ -166,12 +168,16 @@ def shock_scenarios(
             px0_new, px1_new = px0 * ratio, px1
         else:
             px0_new, px1_new = px0, (px1 / ratio if ratio else px1)
-        if liquidity > 0 and px0_new > 0 and px1_new > 0 and not concentrated_liquidity:
-            x1, y1 = x0, y0
-            lp_end = x1 * px0_new + y1 * px1_new
-            hodl_end = lp_end
+        if liquidity > 0 and px0_new > 0 and px1_new > 0 and liquidity_model == "v2":
+            invariant = x0 * y0
+            lp_end = 2.0 * math.sqrt(invariant * px0_new * px1_new)
+            hodl_end = x0 * px0_new + y0 * px1_new
             price_change = lp_end - capital_usd
             hodl = hodl_end - capital_usd
+        elif not concentrated_liquidity and liquidity_model != "v2":
+            price_change = None
+            hodl = None
+            lp_end = None
         elif liquidity > 0 and px0_new > 0 and px1_new > 0:
             x1 = amount0_at_price(liquidity, p_new, p_lower, p_upper)
             y1 = amount1_at_price(liquidity, p_new, p_lower, p_upper)

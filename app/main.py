@@ -208,7 +208,8 @@ async def api_go_no_go(body: GoNoGoBody) -> dict[str, Any]:
     ladder = v3_math.build_rebalance_ladder(inputs, body.leverage)
     exempt_usd = 0.0
     if body.mode == "volatile_volatile" and body.exempt_token != "none":
-        exempt_usd = snap.volatile_units * p_now - snap.short_usd
+        volatile_px = volatile_usd if volatile_usd > 0 else p_now
+        exempt_usd = snap.volatile_units * volatile_px - snap.short_usd
         if exempt_usd < 0:
             exempt_usd = 0.0
     proposal = TradeProposal(
@@ -482,7 +483,7 @@ def _pool_spot(pool: dict[str, Any], fallback: float | None = None) -> float:
 @app.post("/api/plan")
 async def api_plan(body: PlanBody) -> dict[str, Any]:
     from app.core.plan_result import historical_profit_card, run_plan_history, shock_scenarios
-    from app.core.quote import is_concentrated_liquidity, pair_quote, route_aprs
+    from app.core.quote import is_concentrated_liquidity, liquidity_model, pair_quote, route_aprs
     from app.core.ranges import load_price_history, suggest_ranges
 
     pool = body.pool or {}
@@ -546,6 +547,7 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         token0_usd=quote.get("token0_usd"),
         token1_usd=quote.get("token1_usd"),
         concentrated_liquidity=is_concentrated_liquidity(pool),
+        liquidity_model=liquidity_model(pool),
     )
     return {
         "p_now": p_now,

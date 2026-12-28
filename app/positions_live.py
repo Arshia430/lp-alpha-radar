@@ -60,7 +60,8 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
     volatile_is_token0 = bool(row.get("volatile_is_token0", True))
     volatile_usd = token0_usd if volatile_is_token0 else token1_usd
     if volatile_usd <= 0:
-        volatile_usd = base_mark if volatile_is_token0 else (quote_mark if quote_mark > 0 else base_mark)
+        # quote_mark defaults to 1.0 and is not a USD price for a missing pair quote.
+        volatile_usd = base_mark if base_mark > 0 else 0.0
     inputs = V3PositionInputs(
         lp_value_usd=(capital / token1_usd) if token1_usd > 0 else capital,
         p_now=p_now,

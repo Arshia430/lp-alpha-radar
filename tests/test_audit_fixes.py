@@ -303,21 +303,60 @@ def test_missing_address_keeps_fee_tiers_apart() -> None:
     assert _dedupe_key(a) != _dedupe_key(b)
 
 
-def test_non_clmm_replay_ignores_range() -> None:
+def test_v2_replay_uses_constant_product_not_hodl() -> None:
     from app.core.local_replay import replay_daily_range
 
-    prices = [(f"2026-12-{i+1:02d}T00:00:00+00:00", 1.0, 1.0 + i * 0.01) for i in range(5)]
+    prices = [
+        ("2026-12-01T00:00:00+00:00", 1.0, 1.0),
+        ("2026-12-02T00:00:00+00:00", 1.0, 1.21),
+        ("2026-12-03T00:00:00+00:00", 1.0, 1.44),
+    ]
     out = replay_daily_range(
         prices,
-        p_lower=0.99,
-        p_upper=1.01,
+        p_lower=0.5,
+        p_upper=2.0,
         capital_usd=1000,
         fee_apr=5.88,
         concentrated_liquidity=False,
+        liquidity_model="v2",
     )
-    assert out["fee_apr_used"] == 5.88
-    assert out["apr_rescaled_for_range"] is False
-    assert out["fees_usd"] == round(1000 * 0.0588 * out["days"] / 365, 2)
+    # Start 500/500. After token1 price 1.44, constant-product LP value is 1200, hold is 1220.
+    assert abs(out["principal_end_usd"] - 1200.0) < 0.02
+    assert abs(out["hodl_end_usd"] - 1220.0) < 0.02
+    assert out["principal_end_usd"] != out["hodl_end_usd"]
+
+
+def test_unknown_product_does_not_invent_profit() -> None:
+    from app.core.local_replay import replay_daily_range
+
+    prices = [(f"2026-12-{i+1:02d}T00:00:00+00:00", 1.0, 1.0) for i in range(4)]
+    out = replay_daily_range(
+        prices,
+        p_lower=0.9,
+        p_upper=1.1,
+        capital_usd=1000,
+        fee_apr=5.88,
+        concentrated_liquidity=False,
+        liquidity_model="unknown",
+    )
+    assert out["status"] == "failed"
+    assert "not estimated" in out["reason"]
+
+
+def test_aave_token_name_does_not_make_uniswap_pool_lending() -> None:
+    from app.core.categories import CATEGORY_CLMM, classify_category
+
+    assert classify_category({"dex": "uniswap-v3", "name": "AAVE-WETH"}) == CATEGORY_CLMM
+
+
+def test_addressless_cross_source_pools_merge_but_fee_tiers_do_not() -> None:
+    from app.scanner import merge_pools
+
+    a = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.0005, "source": "defillama", "name": "WETH-USDC", "tvl_usd": 10}
+    b = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.0005, "source": "geckoterminal", "name": "WETH/USDC", "pool_id": "g1", "tvl_usd": 12}
+    c = {"chain": "base", "dex": "uniswap", "token0_address": "0x1", "token1_address": "0x2", "fee_tier": 0.003, "source": "defillama", "name": "WETH-USDC-30", "tvl_usd": 8}
+    merged = merge_pools([a], [b, c])
+    assert len(merged) == 2
 
 
 def test_gauge_rebalance_does_not_add_fee_and_reward() -> None:

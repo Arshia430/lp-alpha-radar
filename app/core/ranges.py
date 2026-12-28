@@ -6,7 +6,7 @@ import math
 from typing import Any
 
 from app.core.local_replay import realized_vol_pct, replay_daily_range
-from app.core.quote import is_concentrated_liquidity, pair_quote
+from app.core.quote import is_concentrated_liquidity, liquidity_model, pair_quote
 
 
 def _quote_token1_usd(
@@ -228,6 +228,7 @@ async def _one_window(
             quoted_lower=quoted_lower,
             quoted_upper=quoted_upper,
             concentrated_liquidity=is_concentrated_liquidity(pool_meta or {}),
+            liquidity_model=liquidity_model(pool_meta or {}),
             band_min_pct=(pool_meta or {}).get("apr_band_min_pct"),
             band_max_pct=(pool_meta or {}).get("apr_band_max_pct"),
             quote_ref_price=p_now,

@@ -33,6 +33,7 @@ from app.config import (
     is_ve33_dex,
 )
 from app.core.categories import CATEGORY_CLMM, CATEGORY_LENDING, CATEGORY_YIELD, classify_category
+from app.core.quote import is_concentrated_liquidity, liquidity_model
 from app.core.pool_intel import build_verified_links, merge_pool_records, passes_phantom_filter
 from app.core.quality import assess_quality
 from app.core.validators import is_valid_pool_contract
@@ -53,7 +54,7 @@ def _dedupe_key(p: dict[str, Any]) -> str:
     token_key = ",".join(sorted(str(x).lower() for x in (p.get("token0_address"), p.get("token1_address")) if x))
     fee = p.get("fee_tier") or p.get("fee") or p.get("tick_spacing") or ""
     if token_key:
-        return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}:{p.get('pool_id') or p.get('name') or ''}"
+        return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}"
     return f"{p.get('chain','')}:{p.get('name','').lower()}:{p.get('dex','')}"
 
 
@@ -62,6 +63,12 @@ def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for plist in pool_lists:
         for p in plist:
             key = _dedupe_key(p)
+            prev = merged.get(key)
+            if prev and p.get("source") and p.get("source") == prev.get("source"):
+                prev_id = str(prev.get("pool_id") or prev.get("pool_address") or "")
+                next_id = str(p.get("pool_id") or p.get("pool_address") or "")
+                if prev_id and next_id and prev_id != next_id:
+                    key = f"{key}:{next_id}"
             if key not in merged:
                 merged[key] = dict(p)
                 merged[key]["sources"] = [p.get("source")]
@@ -327,6 +334,8 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
             "prior_week_apr": p.get("prior_week_apr"),
             "apr_vs_prior_week": p.get("apr_vs_prior_week"),
             "apr_already_concentrated": bool(p.get("apr_already_concentrated")),
+            "concentrated_liquidity": is_concentrated_liquidity(p),
+            "liquidity_model": liquidity_model(p),
         }
     )
     return out

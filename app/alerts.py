@@ -230,7 +230,6 @@ async def evaluate_once(*, send: bool = True) -> dict[str, Any]:
                 if sent:
                     mark_sent(alert["key"])
             fired.append({**alert, "sent": sent})
-    snapshot_positions()
     return {"checked": len(rows), "fired": fired, "ntfy": ntfy_config()}
 
 

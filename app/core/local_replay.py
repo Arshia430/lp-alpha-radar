@@ -31,23 +31,26 @@ def realized_vol_pct(prices: list[float]) -> float | None:
     return _stdev(rets) * math.sqrt(365.0) * 100.0
 
 
-def _replay_unbounded(
+def _replay_v2(
     prices: list[tuple[str, float, float]],
     capital_usd: float,
     fee_apr: float,
     reward_apr: float,
 ) -> dict[str, Any]:
-    """Mark a non-CLMM deposit to market. A suggested price range does not apply."""
+    """Full-range constant-product replay. LP value is not the same as holding."""
     _, px0_0, px1_0 = prices[0]
     x0 = (capital_usd * 0.5) / px0_0
     y0 = (capital_usd * 0.5) / px1_0
+    invariant = x0 * y0
     last_lp = capital_usd
+    last_hodl = capital_usd
     series = []
     for ts, px0, px1 in prices:
         if px0 <= 0 or px1 <= 0:
             return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Non-positive daily mark"}
-        last_lp = x0 * px0 + y0 * px1
-        series.append({"t": ts, "price": px0 / px1, "lp_usd": last_lp, "hodl_usd": last_lp, "in_range": True})
+        last_lp = 2.0 * math.sqrt(invariant * px0 * px1)
+        last_hodl = x0 * px0 + y0 * px1
+        series.append({"t": ts, "price": px0 / px1, "lp_usd": last_lp, "hodl_usd": last_hodl, "in_range": True})
     days = max(1, len(prices) - 1)
     fee_usd = capital_usd * (fee_apr / 100.0) * days / 365.0
     reward_usd = capital_usd * (reward_apr / 100.0) * days / 365.0
@@ -56,16 +59,16 @@ def _replay_unbounded(
         "status": "unverified",
         "verified": False,
         "kind": "estimate",
-        "reason": "Non-concentrated pool; price range is not applied",
+        "reason": "V2 constant-product estimate; price range is not applied",
         "days": days,
         "deposit_usd": capital_usd,
         "ending_value_usd": round(ending, 2),
         "principal_end_usd": round(last_lp, 2),
-        "hodl_end_usd": round(last_lp, 2),
+        "hodl_end_usd": round(last_hodl, 2),
         "fees_usd": round(fee_usd, 2),
         "emissions_usd": round(reward_usd, 2),
         "pnl_usd": round(ending - capital_usd, 2),
-        "pnl_vs_hodl_usd": round(fee_usd + reward_usd, 2),
+        "pnl_vs_hodl_usd": round(ending - last_hodl, 2),
         "price_change_usd": round(last_lp - capital_usd, 2),
         "time_in_range_pct": None,
         "fee_apr_quoted": fee_apr,
@@ -95,6 +98,7 @@ def replay_daily_range(
     band_max_pct: float | None = None,
     quote_ref_price: float | None = None,
     quote_token1_usd: float | None = None,
+    liquidity_model: str = "concentrated",
 ) -> dict[str, Any]:
     """Walk daily USD marks and estimate LP fees, IL, and HODL."""
     if len(prices) < 3 or p_lower <= 0 or p_upper <= p_lower or capital_usd <= 0:
@@ -108,8 +112,15 @@ def replay_daily_range(
     if px0_0 <= 0 or px1_0 <= 0:
         return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Bad start prices"}
     p0 = px0_0 / px1_0
+    if liquidity_model == "v2" or (not concentrated_liquidity and liquidity_model == "v2"):
+        return _replay_v2(prices, capital_usd, fee_apr, reward_apr)
     if not concentrated_liquidity:
-        return _replay_unbounded(prices, capital_usd, fee_apr, reward_apr)
+        return {
+            "status": "failed",
+            "verified": False,
+            "kind": "estimate",
+            "reason": "This product is not a concentrated or V2 pool, so a historical profit is not estimated",
+        }
     liquidity = liquidity_from_value(capital_usd / px1_0, p0, p_lower, p_upper)
     if liquidity <= 0:
         return {"status": "failed", "verified": False, "kind": "estimate", "reason": "Could not size LP"}

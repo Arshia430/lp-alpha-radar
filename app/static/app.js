@@ -481,7 +481,7 @@ async function loadPositions() {
           reward_apr: poolRouteAprs(poolMatch(p)).reward,
           routes_exclusive: !!poolMatch(p)?.routes_exclusive,
           yield_route: poolMatch(p)?.yield_route || "",
-          concentrated_liquidity: !!(poolMatch(p)?.apr_already_concentrated || String(poolMatch(p)?.category || "").startsWith("CLMM") || poolMatch(p)?.tick_spacing),
+          concentrated_liquidity: poolMatch(p)?.concentrated_liquidity === true,
           chain: p.chain,
           apr_already_concentrated: !!poolMatch(p)?.apr_already_concentrated,
           quoted_lower: quotedBound(p, poolMatch(p), "min"),

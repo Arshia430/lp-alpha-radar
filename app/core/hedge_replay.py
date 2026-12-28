@@ -11,7 +11,7 @@ from app.clients.http_client import safe_get_json_detail, safe_post_json_detail
 from app.clients.perps import HL_INFO
 from app.config import perp_ticker
 from app.core.local_replay import replay_daily_range
-from app.core.quote import is_concentrated_liquidity
+from app.core.quote import is_concentrated_liquidity, liquidity_model
 from app.core.ranges import load_price_history
 from app.core.v3_math import short_liquidation_price, volatile_units_at_price, liquidity_from_value
 
@@ -304,6 +304,7 @@ async def replay_lp_with_hedge(
         quoted_lower=quoted_lower,
         quoted_upper=quoted_upper,
         concentrated_liquidity=is_concentrated_liquidity(pool_meta or {"category": "CLMM / DEX"}),
+        liquidity_model=liquidity_model(pool_meta or {"category": "CLMM / DEX"}),
         band_min_pct=(pool_meta or {}).get("apr_band_min_pct"),
         band_max_pct=(pool_meta or {}).get("apr_band_max_pct"),
         quote_ref_price=history[-1][1] / history[-1][2],
