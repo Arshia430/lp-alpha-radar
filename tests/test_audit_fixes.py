@@ -361,6 +361,45 @@ def test_merge_keeps_same_source_pools_apart_after_cross_source_merge() -> None:
     assert len(second) == 2
 
 
+def test_resolved_address_replaces_stale_merge_key() -> None:
+    from app.scanner import merge_pools
+
+    addressed = {
+        "chain": "eth",
+        "pool_address": "0xabc",
+        "dex": "uniswap",
+        "token0_address": "0x1",
+        "token1_address": "0x2",
+        "fee_tier": 0.003,
+        "source": "vfat",
+        "pool_id": "vfat:1",
+        "name": "WETH/USDC",
+    }
+    resolved = {
+        "chain": "eth",
+        "pool_address": "0xabc",
+        "dex": "uniswap",
+        "token0_address": "0x1",
+        "token1_address": "0x2",
+        "fee_tier": 0.003,
+        "source": "defillama",
+        "pool_id": "ll:1",
+        "name": "WETH-USDC",
+        "_merge_key": "eth:uniswap:0x1,0x2:0.003",
+    }
+    merged = merge_pools([addressed, resolved])
+    assert len(merged) == 1
+    assert merged[0]["pool_address"] == "0xabc"
+
+
+def test_balancer_v2_is_not_constant_product() -> None:
+    from app.core.quote import liquidity_model
+
+    assert liquidity_model({"dex": "balancer_v2", "category": "CLMM / DEX"}) != "v2"
+    assert liquidity_model({"dex": "traderjoe_v2", "category": "CLMM / DEX"}) != "v2"
+    assert liquidity_model({"dex": "uniswap-v2"}) == "v2"
+
+
 def test_uniswap_v2_is_not_treated_as_concentrated() -> None:
     from app.core.quote import is_concentrated_liquidity, liquidity_model
 

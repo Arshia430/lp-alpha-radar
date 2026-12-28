@@ -79,14 +79,50 @@ def _same_source_conflict(prev: dict[str, Any], p: dict[str, Any]) -> bool:
     return False
 
 
+def _pair_fee_key(p: dict[str, Any]) -> str:
+    token_key = ",".join(sorted(str(x).lower() for x in (p.get("token0_address"), p.get("token1_address")) if x))
+    fee = p.get("fee_tier") or p.get("fee") or p.get("tick_spacing") or ""
+    if not token_key:
+        return ""
+    return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}"
+
+
+def _address_key_for_addressless(merged: dict[str, dict[str, Any]], p: dict[str, Any]) -> str | None:
+    want = _pair_fee_key(p)
+    if not want:
+        return None
+    matches = []
+    for key, row in merged.items():
+        addr = str(row.get("pool_address") or "").strip()
+        if addr and _pair_fee_key(row) == want:
+            matches.append(key)
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for plist in pool_lists:
         for p in plist:
-            key = str(p.get("_merge_key") or _dedupe_key(p))
+            addr = str(p.get("pool_address") or "").strip()
+            if addr:
+                key = _dedupe_key(p)
+                # Pull in an earlier addressless record for this same pool.
+                loose = _pair_fee_key(p)
+                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip():
+                    pending = merged.pop(loose)
+                    pending["pool_address"] = addr
+                    merged[key] = pending
+            else:
+                key = str(p.get("_merge_key") or _dedupe_key(p))
+                # An addressless pool joins the addressed pool with the same pair and fee.
+                address_key = _address_key_for_addressless(merged, p)
+                if address_key:
+                    key = address_key
             prev = merged.get(key)
-            if prev and _same_source_conflict(prev, p):
-                pool_id = str(p.get("pool_id") or p.get("pool_address") or "")
+            if prev and not addr and _same_source_conflict(prev, p):
+                pool_id = str(p.get("pool_id") or "")
                 key = f"{key}:{pool_id}"
             if key not in merged:
                 item = dict(p)

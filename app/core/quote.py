@@ -88,10 +88,24 @@ def _is_v2_amm(pool: dict[str, Any]) -> bool:
     blob = _protocol_blob(pool)
     if any(tag in blob for tag in ("v3", "v4", "slipstream", "concentrated", "clmm")):
         return False
-    if any(tag in blob for tag in ("v2", "volatile", "constant")):
-        return True
     dex = str(pool.get("dex") or pool.get("project") or "").lower()
-    return dex in {"aerodrome-v1", "velodrome", "velodrome-v1", "sushiswap", "uniswap-v2"}
+    farm = str(pool.get("vfat_farm_type") or pool.get("replay_farm_type") or pool.get("farm_type") or "").lower()
+    constant_product = {
+        "uniswap-v2",
+        "uniswap_v2",
+        "pancakeswap-v2",
+        "pancakeswap_v2",
+        "sushiswap",
+        "sushiswap-v2",
+        "aerodrome-v1",
+        "velodrome",
+        "velodrome-v1",
+    }
+    if dex in constant_product:
+        return True
+    if farm in {"v2", "volatile", "uniswap-v2"} or farm.endswith("_v2"):
+        return True
+    return False
 
 
 def is_concentrated_liquidity(pool: dict[str, Any]) -> bool:
