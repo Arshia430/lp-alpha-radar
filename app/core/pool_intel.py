@@ -240,6 +240,12 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
             ("token0_price_usd", "token1_price_usd"),
         ):
             b[left], b[right] = b.get(right), b.get(left)
+        if b.get("fee_band_min_pct") is not None and b.get("fee_band_max_pct") is not None:
+            fee_min = float(b["fee_band_min_pct"]) / 100.0
+            fee_max = float(b["fee_band_max_pct"]) / 100.0
+            if fee_min > -0.999 and fee_max > -0.999:
+                b["fee_band_min_pct"] = (1.0 / (1.0 + fee_max) - 1.0) * 100.0
+                b["fee_band_max_pct"] = (1.0 / (1.0 + fee_min) - 1.0) * 100.0
         if b.get("apr_band_min_pct") is not None and b.get("apr_band_max_pct") is not None:
             old_min = float(b["apr_band_min_pct"]) / 100.0
             old_max = float(b["apr_band_max_pct"]) / 100.0

@@ -524,6 +524,12 @@ def opportunity_record(item: dict[str, Any]) -> dict[str, Any] | None:
     rec["pool_age_days"] = _age_days(created)
     rec["is_new_pool"] = bool(rec["pool_age_days"] is not None and rec["pool_age_days"] < 7)
     rec.update(convert_vfat_band(band_src.get("guaranteedAprPricePercentRange")))
+    # The displayed band can belong to the gauge. Fee income must keep the LP route's own band.
+    if lp_opts:
+        fee_band = convert_vfat_band(lp.get("guaranteedAprPricePercentRange"))
+        rec["fee_band_min_pct"] = fee_band.get("apr_band_min_pct")
+        rec["fee_band_max_pct"] = fee_band.get("apr_band_max_pct")
+        rec["fee_prior_week_apr"] = _prior_week_apr(lp)
     apply_route_yield(rec)
     rec["effective_apr"] = rec["total_real_apr"]
     return rec
