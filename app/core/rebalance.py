@@ -18,13 +18,31 @@ _GAS_USD = {
     "bsc": 0.25,
     "avax": 0.40,
     "hyperevm": 0.20,
+    "polygon": 0.10,
+    "sonic": 0.10,
+    "monad": 0.20,
+    "mantle": 0.10,
+    "celo": 0.10,
+    "robinhood": 0.35,
+    "arc": 0.20,
+    "ink": 0.25,
+    "unichain": 0.25,
+    "plasma": 0.20,
+    "worldchain": 0.25,
+    "katana": 0.25,
+    "berachain": 0.20,
+    "elysium": 0.20,
 }
 _SWAP_BPS = 8.0  # 0.08% pool fee plus a small buffer, applied to the out-of-range inventory
 
 
+def gas_usd_for(chain: str) -> float:
+    return _GAS_USD.get((chain or "").lower(), 1.0)
+
+
 def estimate_round_trip_cost(chain: str, capital_usd: float, fee_tier: float | None = None) -> dict[str, Any]:
     """Entry and exit cost for a new LP, charged once each."""
-    gas = _GAS_USD.get((chain or "").lower(), 1.0)
+    gas = gas_usd_for(chain)
     swap_rate = (fee_tier if fee_tier and fee_tier > 0 else _SWAP_BPS / 10_000.0) + 0.0005
     # A USD deposit usually swaps about half into the other token, then swaps back on exit.
     swap = capital_usd * 0.5 * swap_rate * 2.0
@@ -38,7 +56,7 @@ def estimate_round_trip_cost(chain: str, capital_usd: float, fee_tier: float | N
 
 
 def estimate_move_cost(chain: str, capital_usd: float, fee_tier: float | None = None) -> dict[str, Any]:
-    gas = _GAS_USD.get((chain or "").lower(), 1.0)
+    gas = gas_usd_for(chain)
     swap_rate = (fee_tier if fee_tier and fee_tier > 0 else _SWAP_BPS / 10_000.0) + 0.0005
     # Out of range the position is one-sided, so a move typically swaps about half the capital.
     swap = capital_usd * 0.5 * swap_rate

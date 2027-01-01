@@ -69,6 +69,8 @@ def _protocol_blob(pool: dict[str, Any]) -> str:
 
 
 def _is_stable_amm(pool: dict[str, Any]) -> bool:
+    if pool.get("pool_type") in {"stable", "volatile"}:
+        return pool["pool_type"] == "stable"
     blob = _protocol_blob(pool)
     if "stable" in blob or "samm" in blob:
         return True
@@ -83,6 +85,8 @@ def _is_stable_amm(pool: dict[str, Any]) -> bool:
 
 
 def _is_v2_amm(pool: dict[str, Any]) -> bool:
+    if pool.get("pool_type") == "volatile":
+        return True
     if _is_stable_amm(pool):
         return False
     blob = _protocol_blob(pool)

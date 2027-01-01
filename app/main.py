@@ -3,21 +3,33 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 load_dotenv()
 
 from app import database
-from app.cache import REFRESH_INTERVAL_SEC, cache_meta, get_cached_pools, run_full_scan, trigger_refresh
+from app.cache import (
+    REFRESH_INTERVAL_SEC,
+    Snapshot,
+    cache_meta,
+    find_pool,
+    get_cached_pools,
+    pools_snapshot,
+    run_full_scan,
+    trigger_refresh,
+    wide_snapshot,
+)
 from app.clients import perps
 from app.clients.http_client import close_client
 from app.config import ISOLATED_LEVERAGE
@@ -71,7 +83,8 @@ async def lifespan(app: FastAPI):
     await close_client()
 
 
-app = FastAPI(title="lp-alpha-radar", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="lp-alpha-radar", version="2.0.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 try:
     from app.airdrop.routes import router as airdrop_router
@@ -80,14 +93,39 @@ except Exception:
     logging.getLogger("lp_alpha.airdrop").exception("airdrop module disabled")
 
 
+def _asset_version() -> str:
+    digest = hashlib.sha256()
+    for path in sorted(STATIC_DIR.rglob("*")):
+        if path.is_file():
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:10]
+
+
+_ASSET_VERSION = _asset_version()
+
+
+def _page(path: Path) -> HTMLResponse:
+    """Serve a page whose asset links change with their content, so assets can be cached for good."""
+    html = path.read_text(encoding="utf-8").replace("__V__", _ASSET_VERSION)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
+@app.middleware("http")
+async def cache_versioned_assets(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/static/") and request.query_params.get("v") == _ASSET_VERSION:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return response
+
+
 @app.get("/")
-async def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+async def index() -> HTMLResponse:
+    return _page(STATIC_DIR / "index.html")
 
 
 @app.get("/airdrop")
-async def airdrop_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "airdrop" / "index.html")
+async def airdrop_page() -> HTMLResponse:
+    return _page(STATIC_DIR / "airdrop" / "index.html")
 
 
 @app.get("/manifest.json")
@@ -148,6 +186,37 @@ class PositionBody(BaseModel):
 @app.get("/api/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+def _snapshot_response(request: Request, snapshot: Snapshot) -> Response:
+    headers = {"ETag": snapshot.etag, "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+    if request.headers.get("if-none-match") == snapshot.etag:
+        return Response(status_code=304, headers=headers)
+    body = snapshot.plain
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        body = snapshot.gzipped
+        headers["Content-Encoding"] = "gzip"
+    return Response(body, media_type="application/json", headers=headers)
+
+
+@app.get("/api/wide")
+async def api_wide(request: Request) -> Response:
+    """LP routes on every network, compared at the same wide ranges."""
+    return _snapshot_response(request, await wide_snapshot.ready())
+
+
+@app.get("/api/pools")
+async def api_pools(request: Request) -> Response:
+    """Short rows for the pool list. ``/api/pool`` returns one full record."""
+    return _snapshot_response(request, await pools_snapshot.ready())
+
+
+@app.get("/api/pool")
+async def api_pool(uid: str = "", address: str = "") -> dict[str, Any]:
+    pool = find_pool(uid, address) if uid or address else None
+    if not pool:
+        raise HTTPException(status_code=404, detail="Pool is no longer in the list")
+    return pool
 
 
 @app.get("/api/scanner/pools")
@@ -410,6 +479,9 @@ async def api_positions_delete(position_id: int) -> dict[str, Any]:
 
 class PlanBody(BaseModel):
     pool: dict[str, Any] = Field(default_factory=dict)
+    pool_uid: str = ""
+    range_id: str = ""
+    width_pct: float | None = Field(default=None, gt=0, lt=100)
     capital_usd: float = 1000.0
     p_now: float | None = None
     p_lower: float | None = None
@@ -484,9 +556,13 @@ def _pool_spot(pool: dict[str, Any], fallback: float | None = None) -> float:
 async def api_plan(body: PlanBody) -> dict[str, Any]:
     from app.core.plan_result import historical_profit_card, run_plan_history, shock_scenarios
     from app.core.quote import is_concentrated_liquidity, liquidity_model, pair_quote, route_aprs
-    from app.core.ranges import load_price_history, suggest_ranges
+    from app.core.ranges import custom_range, load_price_history, suggest_ranges
 
     pool = body.pool or {}
+    if body.pool_uid:
+        pool = find_pool(body.pool_uid)
+        if not pool:
+            raise HTTPException(status_code=404, detail="Pool is no longer in the list")
     capital = float(body.capital_usd or 0)
     if capital <= 0:
         raise HTTPException(status_code=400, detail="Enter an amount greater than 0")
@@ -509,8 +585,11 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         daily_prices=daily,
         quoted_lower=quoted_lo,
         quoted_upper=quoted_hi,
+        liquidity_model=liquidity_model(pool),
     )
-    rec = suggestion["recommended"]
+    rec = next((s for s in suggestion["suggestions"] if s["id"] == body.range_id), suggestion["recommended"])
+    if body.width_pct and not rec.get("full_range"):
+        rec = custom_range(p_now, body.width_pct)
     if body.p_lower and body.p_upper and body.p_upper > body.p_lower > 0:
         rec = {
             **rec,
@@ -550,6 +629,7 @@ async def api_plan(body: PlanBody) -> dict[str, Any]:
         liquidity_model=liquidity_model(pool),
     )
     return {
+        "pool": pool,
         "p_now": p_now,
         "quote": quote,
         "capital_usd": capital,

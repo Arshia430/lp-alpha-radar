@@ -32,6 +32,9 @@ def _chain_slug(chain: str) -> str:
     mapping = {
         "hyperliquid": "hyperevm",
         "hyperevm": "hyperevm",
+        "hyperliquidl1": "hyperevm",
+        "opmainnet": "optimism",
+        "robinhoodchain": "robinhood",
         "avalanche": "avax",
         "ethereum": "eth",
         "binance": "bsc",

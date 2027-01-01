@@ -28,6 +28,21 @@ _LLAMA_PREFIX = {
     "optimism": "optimism",
     "base": "base",
     "hyperevm": "hyperliquid",
+    "sonic": "sonic",
+    "monad": "monad",
+    "unichain": "unichain",
+    "robinhood": "robinhood",
+    "arc": "arc",
+    "ink": "ink",
+    "mantle": "mantle",
+    "celo": "celo",
+    "plasma": "plasma",
+    "worldchain": "wc",
+    "katana": "katana",
+    "berachain": "berachain",
+    "elysium": "elysium",
+    "linea": "linea",
+    "scroll": "scroll",
 }
 
 

@@ -1,8 +1,8 @@
 """vfat.io farm scanner.
 
-Primary source: one paged ``/v4/yield-opportunities`` request per chain.
-``/v4/farms`` is used only when opportunities fail without a rate limit and
-no recent good snapshot exists.
+Primary source: a few paged ``/v4/yield-opportunities`` queries without a
+chain filter, which cover every network VFAT tracks. When they fail, each main
+chain is fetched on its own, and ``/v4/farms`` is the last resort.
 
 Direct LP fees and staked gauge rewards are stored as separate routes.
 """
@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlencode
@@ -23,6 +25,9 @@ from app.core.categories import CATEGORY_CLMM
 from app.core.price_band import convert_vfat_band
 from app.core.validators import is_valid_pool_contract
 from app.core.yield_routes import apply_route_yield
+
+logger = logging.getLogger("lp_alpha.vfat")
+_V4_POOL_ID = re.compile(r"poolId=(0x[0-9a-fA-F]{64})\b")
 
 # Base, HyperEVM, Avalanche, Arbitrum, Ethereum, BNB.
 VFAT_CHAIN_IDS: tuple[int, ...] = (8453, 999, 43114, 42161, 1, 56)
@@ -47,6 +52,26 @@ _CHAIN_IDS = {
     "143": "monad",
     "146": "sonic",
     "999": "hyperevm",
+    "130": "unichain",
+    "480": "worldchain",
+    "3338": "peaq",
+    "4217": "tempo",
+    "4663": "robinhood",
+    "5000": "mantle",
+    "5042": "arc",
+    "9745": "plasma",
+    "42220": "celo",
+    "57073": "ink",
+    "59144": "linea",
+    "80094": "berachain",
+    "99901": "elysium",
+    "369": "pulsechain",
+    "677": "botchain",
+    "4326": "megaeth",
+    "42793": "etherlink",
+    "43111": "hemi",
+    "534352": "scroll",
+    "747474": "katana",
     "8453": "base",
     "42161": "arbitrum",
     "43114": "avax",
@@ -66,6 +91,20 @@ CHAIN_SLUG_TO_ID = {
     "arbitrum": 42161,
     "avax": 43114,
     "avalanche": 43114,
+    "monad": 143,
+    "unichain": 130,
+    "worldchain": 480,
+    "robinhood": 4663,
+    "mantle": 5000,
+    "arc": 5042,
+    "plasma": 9745,
+    "celo": 42220,
+    "ink": 57073,
+    "linea": 59144,
+    "berachain": 80094,
+    "elysium": 99901,
+    "scroll": 534352,
+    "katana": 747474,
 }
 
 _last_scan_error: str | None = None
@@ -176,6 +215,18 @@ def _symbols_from_underlying(underlying: Any) -> tuple[str, str, str, str, str]:
         a1 = str(dicts[1].get("address") or "")
         return t0, t1, f"{t0}/{t1}", a0, a1
     return "UNK", "UNK", "", "", ""
+
+
+def _token_prices(underlying: Any) -> tuple[float | None, float | None]:
+    rows = [item for item in (underlying or []) if isinstance(item, dict)]
+    prices = [_num(t.get("price")) or _num(t.get("referencePrice")) or None for t in rows[:2]]
+    return (prices[0], prices[1]) if len(prices) == 2 else (None, None)
+
+
+def v4_pool_id(item: dict[str, Any]) -> str | None:
+    """Uniswap V4 pools on a network share one contract; only the pool id in the item id is unique."""
+    match = _V4_POOL_ID.search(str(item.get("id") or ""))
+    return match.group(1).lower() if match else None
 
 
 def _pool_address(chain: str, pool: dict[str, Any], farm_addr: str) -> str | None:
@@ -354,7 +405,7 @@ def opportunity_record(item: dict[str, Any]) -> dict[str, Any] | None:
     if tvl < _MIN_TVL:
         return None
     farm_addr = str(pool.get("address") or "")
-    addr = _pool_address(chain, pool, farm_addr)
+    addr = v4_pool_id(item) or _pool_address(chain, pool, farm_addr)
     lp_opts = [o for o in options if o.get("kind") == "lp"]
     stake_opts = [o for o in options if o.get("kind") == "lp-stake"]
     display_id = item.get("displayOptionId")
@@ -395,6 +446,11 @@ def opportunity_record(item: dict[str, Any]) -> dict[str, Any] | None:
         if lp_opts:
             # Exclusive split: do not add gauge APR onto direct LP fees.
             reward_apr = st_reward if st_reward > 0 else _num(st.get("avgApr"))
+            if reward_apr > fee_apr:
+                # The gauge is the quoted route, so its own band and history must scale it.
+                band_src = st
+                prior = _prior_week_apr(st)
+                as_of = _as_of(st)
         else:
             fee_apr = st_fee
             reward_apr = st_reward if st_reward > 0 else _num(st.get("avgApr"))
@@ -428,6 +484,13 @@ def opportunity_record(item: dict[str, Any]) -> dict[str, Any] | None:
     )
     rec["token0_address"] = a0
     rec["token1_address"] = a1
+    rec["token0_price_usd"], rec["token1_price_usd"] = _token_prices(pool.get("underlying"))
+    from app.core.wide import FULL_RANGE_TYPES
+
+    if pool.get("type") == "stable":
+        rec["pool_type"] = "stable"
+    elif pool.get("type") == "volatile" and farm_type.upper() in FULL_RANGE_TYPES:
+        rec["pool_type"] = "volatile"
     vol7 = _num(pool.get("volumeUsd7d"))
     rec["vol_24h_usd"] = vol7 / 7.0 if vol7 > 0 else 0.0
     rec["volume_usd_7d"] = vol7
@@ -449,7 +512,7 @@ def opportunity_record(item: dict[str, Any]) -> dict[str, Any] | None:
     rec["vfat_protocol_id"] = protocol_id
     rec["replay_farm_type"] = infer_farm_type(protocol_id, "lp-stake" if rec["gauge_only"] else kind, farm_type)
     rec["tick_spacing"] = pool.get("tickSpacing")
-    rec["active_liquidity_usd"] = _num(display.get("activeLiquidity"))
+    rec["active_liquidity_usd"] = _num(band_src.get("activeLiquidity") or display.get("activeLiquidity"))
     rec["fee_income_source"] = fee_source_label
     rec["fee_estimated"] = fee_source_label == "volume-estimate"
     rec["prior_week_apr"] = prior
@@ -777,27 +840,123 @@ async def _fetch_chain(chain_id: int) -> tuple[list[dict[str, Any]], str | None,
     return [], farm_err or err, "none"
 
 
+# Every query is sorted by APR or TVL and has no chain filter. minTVL is thousands of USD.
+_GLOBAL_QUERIES: tuple[tuple[dict[str, Any], int], ...] = (
+    ({"farmTypes": "concentrated", "sortKey": "apr", "minTVL": 100, "minVolumeUsd7d": 50_000, "minAPR": 5}, 6),
+    ({"farmTypes": "concentrated", "sortKey": "tvl", "minTVL": 1000}, 1),
+    ({"farmTypes": "volatile", "sortKey": "apr", "minTVL": 50, "minAPR": 3}, 1),
+    ({"protocols": "aero,aerodrome,velodrome", "sortKey": "apr", "minTVL": 50, "minAPR": 3}, 3),
+)
+_GLOBAL_PAGE_SIZE = 200
+_GLOBAL_CONCURRENCY = 3
+
+
+def _parse_global_page(raw: bytes) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, list[str]]:
+    """Reduce a ~2 MB page to small records so raw payloads are never kept together."""
+    from app.core import wide
+
+    data = json.loads(raw)
+    records: list[dict[str, Any]] = []
+    routes: list[dict[str, Any]] = []
+    ids: list[str] = []
+    for item in data.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        ids.append(str(item.get("id")))
+        try:
+            record = opportunity_record(item)
+            route = wide.best_route(item)
+        except (TypeError, ValueError, KeyError, AttributeError, ArithmeticError):
+            logger.warning("skipped a malformed VFAT item")
+            continue
+        if record:
+            records.append(record)
+        if route:
+            routes.append(route)
+    return records, routes, int(_num(data.get("total"))), ids
+
+
+async def _fetch_global_page(params: dict[str, Any], page: int, gate: asyncio.Semaphore):
+    from app.clients.rate_limit import cooldown_remaining, note_rate_limit
+
+    query = {
+        "page": page,
+        "pageSize": _GLOBAL_PAGE_SIZE,
+        "sortDirection": "desc",
+        "aprMode": "avg",
+        "rangePercentageConvention": "price",
+        **params,
+    }
+    url = f"https://api.vfat.io/v4/yield-opportunities?{urlencode(query)}"
+    async with gate:
+        if cooldown_remaining(url) > 0:
+            return [], [], 0, [], "HTTP 429 cooldown for VFAT"
+        try:
+            client = await get_client()
+            resp = await client.get(url, timeout=httpx.Timeout(30.0, connect=10.0))
+            if resp.status_code == 429:
+                note_rate_limit(url, resp.headers.get("Retry-After"))
+                return [], [], 0, [], "HTTP 429 for VFAT"
+            if resp.status_code >= 400:
+                return [], [], 0, [], f"HTTP {resp.status_code} for VFAT"
+            parsed = await asyncio.to_thread(_parse_global_page, resp.content)
+        except (httpx.HTTPError, json.JSONDecodeError) as exc:
+            return [], [], 0, [], f"{type(exc).__name__} for VFAT"
+    return (*parsed, None)
+
+
+async def fetch_global() -> tuple[list[dict[str, Any]], str | None]:
+    """Fetch every network at once, publish the wide-range ranking, return scanner records."""
+    from app.core import wide
+
+    gate = asyncio.Semaphore(_GLOBAL_CONCURRENCY)
+    first = await asyncio.gather(*(_fetch_global_page(params, 1, gate) for params, _ in _GLOBAL_QUERIES))
+    rest = []
+    for (params, max_pages), result in zip(_GLOBAL_QUERIES, first):
+        pages = min(max_pages, -(-result[2] // _GLOBAL_PAGE_SIZE))
+        rest += [_fetch_global_page(params, page, gate) for page in range(2, pages + 1)]
+    results = [*first, *await asyncio.gather(*rest)]
+
+    records: dict[str, dict[str, Any]] = {}
+    routes: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for page_records, page_routes, _, ids, _ in results:
+        seen.update(ids)
+        routes += page_routes
+        for rec in page_records:
+            key = f"{rec['chain']}:{str(rec.get('pool_address') or rec.get('pool_id')).lower()}"
+            records.setdefault(key, rec)
+    errors = [r[4] for r in results if r[4]]
+    wide.publish(routes, scanned=len(seen), complete=not errors)
+    return list(records.values()), (f"partial: {errors[0]}" if errors else None)
+
+
 async def scan_vfat() -> tuple[list[dict[str, Any]], str | None]:
     global _last_scan_error, _last_scan_count, _last_scan_detail, _WAIT_BUDGET_S
     _WAIT_BUDGET_S = 90.0
-    pools: list[dict[str, Any]] = []
-    errors: list[str] = []
-    sources: dict[str, str] = {}
-    results = []
-    for cid in VFAT_CHAIN_IDS:
-        rows, err, src = await _fetch_chain(cid)
-        results.append((cid, rows, err, src))
-        await asyncio.sleep(1.2)
-    for chain_id, batch, err, src in results:
-        sources[str(chain_id)] = src
-        if err:
-            errors.append(f"{chain_id}: {err}")
-        pools.extend(batch)
+    pools, err = await fetch_global()
+    sources: dict[str, str] = {"all": "yield-opportunities"} if pools else {}
+    errors = [err] if err else []
+    if pools:
+        by_chain: dict[int, list[dict[str, Any]]] = {}
+        for rec in pools:
+            by_chain.setdefault(int(rec.get("chain_id") or 0), []).append(rec)
+        if not err:
+            for chain_id in VFAT_CHAIN_IDS:
+                if by_chain.get(chain_id):
+                    _remember_chain(chain_id, by_chain[chain_id])
+    else:
+        for chain_id in VFAT_CHAIN_IDS:
+            batch, chain_err, source = await _fetch_chain(chain_id)
+            sources[str(chain_id)] = source
+            if chain_err:
+                errors.append(f"{chain_id}: {chain_err}")
+            pools.extend(batch)
+            await asyncio.sleep(1.2)
     pools.sort(key=lambda p: -_num(p.get("total_real_apr")))
     _last_scan_count = len(pools)
     _last_scan_detail = {"sources": sources, "errors": errors}
-    if pools:
-        _last_scan_error = "; ".join(errors) if errors else None
-        return pools, _last_scan_error
-    _last_scan_error = errors[0] if errors else "vfat API unavailable"
-    return [], _last_scan_error
+    _last_scan_error = "; ".join(errors) if errors else None
+    if not pools:
+        _last_scan_error = _last_scan_error or "vfat API unavailable"
+    return pools, _last_scan_error
