@@ -506,8 +506,10 @@ def _fee_quote(chain: str, address: str) -> dict[str, Any] | None:
             fee_apr = min(fee_apr, float(prior))
         except (TypeError, ValueError):
             pass
-    if fee_apr <= 0:
+    if fee_apr < 0:
         return None
+    if fee_apr == 0:
+        return {"fee_apr": 0.0, "quoted": 1.0, "full": True, "zero": True}
     full = (
         pool.get("pool_type") in {"volatile", "stable"}
         or pool.get("liquidity_model") == "v2"
@@ -549,6 +551,11 @@ def _position_fee(row: dict[str, Any]) -> None:
         return
     quote = _fee_quote(str(row.get("chain") or ""), address)
     if not quote:
+        return
+    if quote.get("zero"):
+        row["monthly_fee_usd"] = 0.0
+        row["fee_apr_used"] = 0.0
+        row["fee_month_note"] = "estimate"
         return
     try:
         tick = int(row["tick"])
@@ -603,26 +610,22 @@ async def _pool_day(chain: str, address: str) -> tuple[float, float] | None:
 
     pair = await fetch_pair(chain, address)
     if pair:
-        try:
-            volume = float((pair.get("volume") or {}).get("h24") or 0)
-            liquidity = float((pair.get("liquidity") or {}).get("usd") or 0)
-        except (TypeError, ValueError):
-            volume = liquidity = 0.0
-        if liquidity > 0 and volume >= 0:
-            return volume, liquidity
+        vol_raw = (pair.get("volume") or {}).get("h24")
+        liq_raw = (pair.get("liquidity") or {}).get("usd")
+        if vol_raw is not None and liq_raw is not None:
+            try:
+                volume = float(vol_raw)
+                liquidity = float(liq_raw)
+            except (TypeError, ValueError):
+                volume = liquidity = 0.0
+            if liquidity > 0 and volume >= 0:
+                return volume, liquidity
     network = _GECKO_NETWORK.get(chain)
     if not network:
         return None
     url = f"https://api.geckoterminal.com/api/v2/networks/{network}/pools/{address}"
     async with _GECKO_GATE:
         data, err = await safe_get_json_detail(url)
-        if err and "429" in err:
-            from app.clients.rate_limit import cooldown_remaining
-
-            wait = min(cooldown_remaining(url), 20.0)
-            if wait:
-                await asyncio.sleep(wait + 0.2)
-                data, err = await safe_get_json_detail(url)
     if err or not isinstance(data, dict):
         return None
     attr = ((data.get("data") or {}).get("attributes") or {})
@@ -665,8 +668,10 @@ async def _fee_from_market(row: dict[str, Any]) -> None:
             row["fee_month_note"] = "out_of_range"
             return
         conc = 1.0 if low <= -887000 or high >= 887000 else concentration(_tick_pct(low, tick), _tick_pct(high, tick))
-    else:
+    elif row.get("full_range") or (row.get("tick") is None and row.get("tick_low") is None and row.get("tick_high") is None):
         conc = 1.0
+    else:
+        return
     apr = full_apr * conc
     row["monthly_fee_usd"] = round(float(row["principal_usd"]) * apr / 100.0 / 12.0, 2)
     row["fee_apr_used"] = round(apr, 2)

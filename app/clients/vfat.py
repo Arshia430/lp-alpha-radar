@@ -529,7 +529,13 @@ def opportunity_record(item: dict[str, Any]) -> dict[str, Any] | None:
         fee_band = convert_vfat_band(lp.get("guaranteedAprPricePercentRange"))
         rec["fee_band_min_pct"] = fee_band.get("apr_band_min_pct")
         rec["fee_band_max_pct"] = fee_band.get("apr_band_max_pct")
-        rec["fee_prior_week_apr"] = _prior_week_apr(lp)
+        prior_fee = _prior_week_apr(lp)
+        fee_now, _reward_now, additive = _component_aprs(lp)
+        avg_now = _num(lp.get("avgApr") or lp.get("apr"))
+        # Weekly avgApr includes rewards on an additive route. Keep only the fee share.
+        if prior_fee is not None and additive and avg_now > 0:
+            prior_fee = prior_fee * (fee_now / avg_now)
+        rec["fee_prior_week_apr"] = prior_fee
     apply_route_yield(rec)
     rec["effective_apr"] = rec["total_real_apr"]
     return rec

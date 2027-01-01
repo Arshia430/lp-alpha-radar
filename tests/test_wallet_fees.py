@@ -113,6 +113,56 @@ def test_a_pool_missing_from_the_scan_uses_the_last_day_of_volume(monkeypatch) -
     assert summary["monthly_fee_known"] == 1
 
 
+def test_a_zero_fee_week_stays_zero_and_does_not_use_the_market_fallback(monkeypatch) -> None:
+    from app.core.pool_intel import merge_pool_records
+
+    kept = merge_pool_records(
+        {"pool_address": POOL, "source": "geckoterminal", "geckoterminal_verified": True, "fee_prior_week_apr": 0.0},
+        {"pool_address": POOL, "source": "vfat", "fee_prior_week_apr": 9.0},
+    )
+    assert kept["fee_prior_week_apr"] == 0.0
+    copied = merge_pool_records(
+        {"pool_address": POOL, "source": "geckoterminal", "geckoterminal_verified": True},
+        {"pool_address": POOL, "source": "vfat", "fee_prior_week_apr": 0.0},
+    )
+    assert copied["fee_prior_week_apr"] == 0.0
+    SCAN_CACHE["pools"] = [_pool(direct_fee_apr=24.0, fee_prior_week_apr=0.0)]
+
+    async def fake_day(chain, address):
+        return 100_000.0, 1_000_000.0
+
+    monkeypatch.setattr("app.wallet._pool_day", fake_day)
+    row = _row(fee_tier=0.003)
+    asyncio.run(_fill_fee_estimates([row]))
+    assert row["monthly_fee_usd"] == 0 and row["fee_month_note"] == "estimate"
+
+
+def test_missing_ticks_on_a_concentrated_position_stay_unknown(monkeypatch) -> None:
+    SCAN_CACHE["pools"] = []
+
+    async def fake_day(chain, address):
+        return 100_000.0, 1_000_000.0
+
+    monkeypatch.setattr("app.wallet._pool_day", fake_day)
+    row = _row(fee_tier=0.003, tick=None, full_range=False)
+    asyncio.run(_fill_fee_estimates([row]))
+    assert row["monthly_fee_usd"] is None and row["fee_month_note"] == "unknown"
+
+
+def test_missing_dexscreener_volume_does_not_become_zero(monkeypatch) -> None:
+    async def fake_pair(chain, address):
+        return {"volume": {}, "liquidity": {"usd": 1_000_000}}
+
+    async def fake_gecko(url, **kwargs):
+        return {"data": {"attributes": {"volume_usd": {"h24": "50000"}, "reserve_in_usd": "1000000"}}}, None
+
+    monkeypatch.setattr("app.clients.dexscreener.fetch_pair", fake_pair)
+    monkeypatch.setattr("app.clients.http_client.safe_get_json_detail", fake_gecko)
+    from app.wallet import _pool_day
+
+    assert asyncio.run(_pool_day("base", POOL)) == (50000.0, 1000000.0)
+
+
 def test_unusable_curve_fee_is_dropped_and_v2_uses_the_standard_fee() -> None:
     assert _fee_tier(1_500_000, "CURVE_PLAIN") is None
     assert _fee_tier(10_000, "UNISWAP_V3") == 0.01

@@ -254,9 +254,11 @@ def merge_pool_records(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
                 b["apr_band_max_pct"] = (1.0 / (1.0 + old_min) - 1.0) * 100.0
     out = dict(a)
     for k, v in b.items():
-        if v is None or v == "" or v == 0:
+        if v is None or v == "" or (v == 0 and k != "fee_prior_week_apr"):
             continue
         if k == "geckoterminal_url" and not b.get("geckoterminal_verified"):
+            continue
+        if k == "fee_prior_week_apr" and k in out and out[k] == 0:
             continue
         if k not in out or out[k] in (None, "", 0, False, []):
             out[k] = v
