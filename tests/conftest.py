@@ -11,8 +11,14 @@ if str(ROOT) not in sys.path:
 
 
 @pytest.fixture(autouse=True)
-def fast_background_scan(monkeypatch):
-    from app import cache
+def fast_background_scan(monkeypatch, tmp_path):
+    from app import cache, database
+    from app.core import ranges, wide
+
+    ranges.clear_price_history()
+    wide.reset()
+    monkeypatch.setattr(database, "DB_PATH", tmp_path / "test.db")
+    database.init_db()
 
     async def fake_scan():
         cache.SCAN_CACHE["pools"] = [
