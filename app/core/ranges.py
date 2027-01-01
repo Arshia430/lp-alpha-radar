@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
+import time
 from typing import Any
 
 from app.core.local_replay import realized_vol_pct, replay_daily_range
@@ -24,10 +26,31 @@ from app.core.replay import llama_daily_prices, run_replay
 
 _MIN_WIDTH = 0.02
 _MAX_WIDTH = 0.45
+OPEN_WIDTH_PCT = 50.0
+# Wide enough that liquidity is within 1% of a true full-range position.
+_FULL_RANGE_SPAN = 10_000.0
+_HISTORY_TTL_S = 600.0
+_HISTORY_MAX = 200
+_HISTORY: dict[tuple[str, str, str, int], tuple[float, list[tuple[str, float, float]]]] = {}
 
 
 def _clamp_width(width: float) -> float:
     return max(_MIN_WIDTH, min(_MAX_WIDTH, width))
+
+
+def custom_range(p_now: float, width_pct: float, *, key: str = "custom", label: str = "Custom range") -> dict[str, Any]:
+    """A symmetric range of ``width_pct`` percent on each side of the current price."""
+    width = max(0.5, min(95.0, width_pct))
+    return {
+        "id": key,
+        "label": label,
+        "width_pct": round(width, 2),
+        "p_lower": p_now * (1.0 - width / 100.0),
+        "p_upper": p_now * (1.0 + width / 100.0),
+        "lower_pct": round(-width, 2),
+        "upper_pct": round(width, 2),
+        "recommended": False,
+    }
 
 
 def suggest_ranges(
@@ -36,6 +59,7 @@ def suggest_ranges(
     daily_prices: list[float],
     quoted_lower: float | None = None,
     quoted_upper: float | None = None,
+    liquidity_model: str = "concentrated",
 ) -> dict[str, Any]:
     vol = realized_vol_pct(daily_prices)
     # Convert annualized vol into a 30-day one-sigma move, then build bands.
@@ -61,7 +85,23 @@ def suggest_ranges(
                 "recommended": key == "standard",
             }
         )
-    if quoted_lower and quoted_upper and quoted_upper > quoted_lower > 0:
+    suggestions.append(custom_range(p_now, OPEN_WIDTH_PCT, key="open", label="Open"))
+    full = {
+        "id": "full",
+        "label": "Full range",
+        "width_pct": None,
+        "p_lower": p_now / _FULL_RANGE_SPAN,
+        "p_upper": p_now * _FULL_RANGE_SPAN,
+        "lower_pct": None,
+        "upper_pct": None,
+        "full_range": True,
+        "recommended": False,
+    }
+    suggestions.append(full)
+    if liquidity_model in {"v2", "stable"}:
+        # These pools have no range to choose. Every deposit covers all prices.
+        suggestions = [{**full, "recommended": True}]
+    elif quoted_lower and quoted_upper and quoted_upper > quoted_lower > 0:
         suggestions.append(
             {
                 "id": "quoted",
@@ -101,7 +141,20 @@ async def load_price_history(
     from datetime import datetime, timezone
 
     end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    return await llama_daily_prices(chain, token0, token1, days, end)
+    key = (chain.lower(), token0.lower(), token1.lower(), days)
+    cached = _HISTORY.get(key)
+    if cached and time.monotonic() - cached[0] < _HISTORY_TTL_S:
+        return cached[1], None
+    prices, err = await llama_daily_prices(chain, token0, token1, days, end)
+    if prices:
+        while len(_HISTORY) >= _HISTORY_MAX:
+            _HISTORY.pop(next(iter(_HISTORY)))
+        _HISTORY[key] = (time.monotonic(), prices)
+    return prices, err
+
+
+def clear_price_history() -> None:
+    _HISTORY.clear()
 
 
 def _quoted(pool_meta: dict[str, Any] | None, p_now: float) -> tuple[float | None, float | None]:
@@ -156,8 +209,10 @@ async def compare_range_history(
     pool_meta: dict[str, Any] | None = None,
     apr_already_concentrated: bool = False,
 ) -> dict[str, Any]:
-    history_30, err_30 = await load_price_history(chain, token0, token1, 30)
-    history_90, err_90 = await load_price_history(chain, token0, token1, 90)
+    (history_30, err_30), (history_90, err_90) = await asyncio.gather(
+        load_price_history(chain, token0, token1, 30),
+        load_price_history(chain, token0, token1, 90),
+    )
     comparisons: list[dict[str, Any]] = []
     for suggestion in suggestions:
         row: dict[str, Any] = {

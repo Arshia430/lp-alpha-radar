@@ -29,17 +29,10 @@ async def enrich_position(row: dict[str, Any]) -> dict[str, Any]:
         pricing_mode = "usd"
     quote_ticker = str(row.get("quote_ticker") or "")
     if "/" in quote_ticker and row.get("pool_address"):
-        from app.cache import get_cached_pools
+        from app.cache import find_pool
         from app.core.quote import pair_quote
 
-        pool = next(
-            (
-                p
-                for p in get_cached_pools()
-                if str(p.get("pool_address") or "").lower() == str(row.get("pool_address") or "").lower()
-            ),
-            None,
-        )
+        pool = find_pool(address=str(row["pool_address"]))
         quote = pair_quote(pool or {})
         if (not quote.get("available")) and pool and pool.get("token0_address") and pool.get("token1_address"):
             from app.core.ranges import load_price_history

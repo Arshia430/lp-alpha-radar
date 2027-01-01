@@ -1,9 +1,11 @@
 {
-  "name": "lp-alpha-radar",
-  "short_name": "Alpha Radar",
+  "name": "رادار ال‌پی",
+  "short_name": "رادار ال‌پی",
+  "lang": "fa",
+  "dir": "rtl",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#070b10",
-  "theme_color": "#070b10",
-  "icons": []
+  "background_color": "#0b1110",
+  "theme_color": "#0b1110",
+  "icons": [{ "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

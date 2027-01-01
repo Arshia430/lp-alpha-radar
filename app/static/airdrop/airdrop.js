@@ -6,6 +6,7 @@
 (function () {
   const KEY_RETENTION = "airdrop_radar_v1_retention";
   const KEY_CACHE = "airdrop_radar_v1_cache";
+  const BAD_FLAGS = { SATURATED: "شلوغ", TVL_DOWN: "نقدینگی رو به کاهش", TOKEN_LIVE: "توکن منتشر شده" };
   const root = document.getElementById("airdropRoot");
   const statusEl = document.getElementById("airdropStatus");
 
@@ -30,7 +31,7 @@
       try {
         await fn();
       } catch (err) {
-        this.host.innerHTML = `<div class="border border-red-800 bg-red-950/40 text-red-200 p-3 rounded">Airdrop module error: ${String(err.message || err)}. The DeFi terminal is unaffected. <a class="underline" href="/">Back</a></div>`;
+        this.host.innerHTML = `<p class="neg">${tr(err.message || err)}</p>`;
       }
     }
   }
@@ -63,45 +64,47 @@
       if (filters.preToken && p.has_token) return false;
       return true;
     });
-    const cards = rows.map(p => {
-      const flags = (p.flags || []).map(f => `<span class="border border-border px-1 rounded text-slate-400">${f}</span>`).join(" ");
-      return `<article class="border border-border rounded p-3 space-y-1">
-        <div class="flex justify-between"><b>${esc(p.name)}</b><span class="text-cyan-300">${p.alphaScore}</span></div>
-        <div class="text-slate-500">${esc((p.chains || []).join(", "))} · ${p.has_token ? "token live" : "pre-token"}</div>
-        <div>Funding $${fmt(p.funding_usd)} · users ${fmt(p.users_est, 0)} · TVL $${fmt(p.tvl_usd)} · 7d ${Number(p.tvl_change_7d_pct || 0).toFixed(1)}%</div>
-        <div class="flex flex-wrap gap-1">${flags}</div>
-        <a class="text-emerald-400" href="${esc(p.url)}" target="_blank" rel="noopener">Open project ↗</a>
-      </article>`;
-    }).join("") || `<p class="text-slate-500">No projects match these filters. Lower the minimum score.</p>`;
+    const cards = rows.map(p => `<article class="item">
+        <div class="who"><b><bdi>${esc(p.name)}</bdi></b>
+          <div class="meta">${esc((p.chains || []).map(chainName).join("، "))}، ${p.has_token ? "توکن دارد" : "هنوز توکن ندارد"}</div></div>
+        <div class="net"><b>${num(p.alphaScore)}</b><span>امتیاز از ${num(100)}</span></div>
+        <div class="facts">
+          <span>سرمایهٔ جذب‌شده <b>${p.funding_usd ? usdShort(p.funding_usd) : "نامشخص"}</b></span>
+          <span>کاربران <b>${num(p.users_est)}</b></span>
+          <span>نقدینگی <b>${p.tvl_usd ? usdShort(p.tvl_usd) : "نامشخص"}</b></span>
+          <span>تغییر ۷ روز <b>${pct(p.tvl_change_7d_pct)}</b></span>
+          <a href="${esc(p.url)}" target="_blank" rel="noopener">سایت پروژه</a>
+        </div>
+        <div class="warns">${(p.flags || []).filter(f => BAD_FLAGS[f]).map(f => `<span class="warn">${BAD_FLAGS[f]}</span>`).join("")}</div>
+      </article>`).join("") || `<div class="empty"><p>با این فیلترها پروژه‌ای نیست. حداقل امتیاز را کمتر کنید.</p></div>`;
 
     const retention = retentionRows().map((row, i) => {
-      const age = daysSince(row.last);
-      const late = age > (row.windowDays || 7);
-      return `<div class="border border-border rounded p-2 flex flex-wrap justify-between gap-2 ${late ? "border-amber-700" : ""}">
-        <div><b>${esc(row.label)}</b> <span class="text-slate-500">${esc(row.address)}</span><br/>${esc(row.project)} · last ${esc(row.last || "never")} ${late ? "· overdue" : ""}</div>
-        <div class="flex gap-2">
-          <button data-i="${i}" class="mark text-emerald-400">Mark interacted today</button>
-          <button data-i="${i}" class="drop text-red-400">Remove</button>
-        </div>
-      </div>`;
-    }).join("") || `<p class="text-slate-500">No wallets yet.</p>`;
+      const late = daysSince(row.last) > (row.windowDays || 7);
+      return `<div class="panel"><b>${esc(row.label)}</b> <bdi dir="ltr" class="muted small">${esc(row.address)}</bdi>
+        <div class="muted">${esc(row.project)}، آخرین فعالیت: ${row.last ? new Date(row.last).toLocaleDateString("fa-IR") : "ثبت نشده"}${late ? ' <span class="warn">عقب افتاده</span>' : ""}</div>
+        <div class="row" style="margin-top:8px">
+          <button data-i="${i}" class="btn mark" type="button">امروز فعالیت کردم</button>
+          <button data-i="${i}" class="btn quiet drop" type="button">حذف</button>
+        </div></div>`;
+    }).join("") || `<p class="muted">هنوز کیف پولی اضافه نکرده‌اید.</p>`;
 
     root.innerHTML = `
-      <section class="flex flex-wrap gap-2 mb-3 text-[11px]">
-        <label>Chain <select id="afChain" class="bg-panel border border-border rounded px-2 py-1">${chains.map(c => `<option ${c === filters.chain ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>
-        <label>Min score <input id="afScore" type="number" min="0" max="100" value="${filters.minScore}" class="bg-panel border border-border rounded px-2 py-1 w-16" /></label>
-        <label class="flex items-center gap-1"><input id="afPre" type="checkbox" ${filters.preToken ? "checked" : ""}/> Pre-token only</label>
-      </section>
-      <div class="grid md:grid-cols-2 gap-2 mb-8">${cards}</div>
-      <h2 class="text-accent mb-2">Wallet retention</h2>
-      <form id="retForm" class="flex flex-wrap gap-2 mb-3">
-        <input name="label" required placeholder="Label" class="bg-panel border border-border rounded px-2 py-1" />
-        <input name="address" required placeholder="Address" class="bg-panel border border-border rounded px-2 py-1 flex-1 min-w-[160px]" />
-        <input name="project" required placeholder="Project" class="bg-panel border border-border rounded px-2 py-1" />
-        <input name="windowDays" type="number" min="1" value="7" class="bg-panel border border-border rounded px-2 py-1 w-16" />
-        <button class="border border-cyan-800 text-cyan-300 px-2 py-1 rounded" type="submit">Add wallet</button>
+      <div class="controls">
+        <label class="field"><span class="label">شبکه</span><select id="afChain">${chains.map(c => `<option value="${esc(c)}" ${c === filters.chain ? "selected" : ""}>${c === "all" ? "همهٔ شبکه‌ها" : esc(chainName(c))}</option>`).join("")}</select></label>
+        <label class="field"><span class="label">حداقل امتیاز</span><input id="afScore" type="number" min="0" max="100" value="${filters.minScore}" /></label>
+        <label class="check"><input id="afPre" type="checkbox" ${filters.preToken ? "checked" : ""}/> فقط بدون توکن</label>
+      </div>
+      <div class="list">${cards}</div>
+      <h1>یادآور فعالیت کیف پول‌ها</h1>
+      <p class="muted">فقط در همین مرورگر ذخیره می‌شود.</p>
+      <form id="retForm" class="controls">
+        <label class="field"><span class="label">نام</span><input name="label" required /></label>
+        <label class="field"><span class="label">آدرس عمومی</span><input name="address" required dir="ltr" /></label>
+        <label class="field"><span class="label">پروژه</span><input name="project" required /></label>
+        <label class="field"><span class="label">هر چند روز؟</span><input name="windowDays" type="number" min="1" value="7" /></label>
+        <button class="btn primary" type="submit">افزودن کیف پول</button>
       </form>
-      <div class="space-y-2">${retention}</div>`;
+      ${retention}`;
 
     document.getElementById("afChain").onchange = (e) => { filters.chain = e.target.value; paint(); };
     document.getElementById("afScore").onchange = (e) => { filters.minScore = Number(e.target.value) || 0; paint(); };
@@ -136,20 +139,13 @@
   }
 
   function esc(s) { return String(s ?? "").replace(/[&<>"]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch])); }
-  function fmt(n, d) {
-    const v = Number(n) || 0;
-    if (Math.abs(v) >= 1e9) return (v / 1e9).toFixed(2) + "B";
-    if (Math.abs(v) >= 1e6) return (v / 1e6).toFixed(1) + "M";
-    if (Math.abs(v) >= 1e3) return (v / 1e3).toFixed(1) + "K";
-    return v.toFixed(d == null ? 0 : d);
-  }
 
   async function load() {
     const cached = readJson(KEY_CACHE, null);
     if (cached && Array.isArray(cached.projects)) {
       projects = cached.projects;
       paint();
-      statusEl.textContent = "Showing cached list…";
+      statusEl.textContent = "فهرست ذخیره‌شده نمایش داده می‌شود…";
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 8000);
@@ -159,11 +155,11 @@
       const body = await res.json();
       projects = body.projects || [];
       writeJson(KEY_CACHE, { projects, at: Date.now() });
-      statusEl.textContent = `${projects.length} projects · ${body.source || "seed"}`;
+      statusEl.textContent = `${num(projects.length)} پروژه`;
       paint();
     } catch (err) {
       if (!projects.length) throw err;
-      statusEl.textContent = "Live refresh failed. Cached/seed list kept. " + (err.message || "");
+      statusEl.textContent = "دادهٔ تازه نرسید و فهرست قبلی نمایش داده می‌شود.";
     } finally {
       clearTimeout(timer);
     }

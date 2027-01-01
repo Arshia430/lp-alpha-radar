@@ -68,8 +68,10 @@ Or connect the repo in Render; it will read `render.yaml` automatically.
 
 ## Features
 
+- Persian right-to-left interface
+- Wide-range ranking across every network VFAT covers: each pool's APR is converted to the same ±25%, ±50%, or full range, then the expected loss from price movement is subtracted
 - Background scan cache: GeckoTerminal + DefiLlama + VFAT + Lighter + Hyperliquid
-- Scan traffic is capped: one VFAT opportunities page per chain, fewer Gecko networks, no heavy `/v4/farms` fallback after HTTP 429, and recent good data kept marked stale
+- Scan traffic is capped: a few VFAT queries cover all networks (one page per chain only if they fail), fewer Gecko networks, no heavy `/v4/farms` fallback after HTTP 429, and recent good data kept marked stale
 - Direct LP fee APR and staked gauge APR stay on separate routes
 - VFAT price bands converted from tick offsets; CLMM range simulator uses concentrated IL
 - Optional quality filter for stale, new, thin, estimated-fee, and APR-spike pools
@@ -83,6 +85,29 @@ Or connect the repo in Render; it will read `render.yaml` automatically.
 - Contract inspector with explorer / DexScreener / Gecko links
 - V3 hedge calculator with GO/NO-GO risk gates
 - Ratio-priced volatile/volatile position monitor (e.g. HYPE/ETH)
+
+## How the wide-range ranking works
+
+`app/core/wide.py` holds the whole model:
+
+```text
+apr(width)  = safe_apr * conc(width) / conc(quoted band)
+drag(width) = sigma^2 / 8 * conc(width)
+net(width)  = apr(width) - drag(width)
+```
+
+`safe_apr` is the lower of today's APR and last week's. `conc` is liquidity compared with a full-range position. `sigma` is 30-day realized volatility of the pair. Fee and gauge routes are never added together, because a staked position earns only one of them.
+
+The liquidity at the current price can change several-fold within minutes, so the server also compares each pool with its own readings from the last 24 hours. A pool whose income rate moved by more than 1.5x gets the `unstable` warning. This needs the server to stay awake: after a restart the history starts again.
+
+Net is an estimate measured against holding the two tokens. It does not protect against the tokens themselves falling. A pool with any warning (APR spike or fade, thin liquidity, unchecked token, estimated fees, new pool, and so on) never enters the "no warnings" list.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/wide` | The ranking. Sends an ETag, so an unchanged list costs an empty 304 |
+| `GET /api/pools` | Short rows for the pool list |
+| `GET /api/pool?uid=` | One full pool record |
+| `POST /api/plan` | A plan. Accepts `pool_uid` with `range_id` or `width_pct` |
 
 ## Phone alerts
 

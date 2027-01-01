@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" dir="ltr">
+<html lang="fa" dir="rtl">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -7,116 +7,202 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0b1110" />
+  <meta name="description" content="بهترین استخرهای نقدینگی برای رنج باز، در همهٔ شبکه‌ها" />
+  <link rel="preload" href="/static/fonts/vazirmatn.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/api/wide" as="fetch" crossorigin />
   <link rel="manifest" href="/manifest.json" />
-  <link rel="stylesheet" href="/static/app.css" />
-  <title>LP Alpha Radar</title>
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/app.css?v=__V__" />
+  <title>رادار ال‌پی</title>
 </head>
 <body>
-  <div id="wakeBanner" class="banner hidden"></div>
-  <div id="toast" class="toast hidden"></div>
+  <div id="wakeBanner" class="banner hidden" role="status"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
+
   <header class="top">
-    <div class="brand">LP Alpha Radar</div>
-    <div class="sub">Pick a pool, enter an amount, and see the range and profit. Read-only.</div>
-    <div class="row" style="margin-top:8px">
-      <span id="health" class="muted">…</span>
-      <span id="refreshCountdown" class="muted"></span>
-      <button id="btnForceRefresh" class="btn" type="button">Refresh pools</button>
+    <div class="top-in">
+      <div class="brand">رادار ال‌پی</div>
+      <div id="freshness" class="muted small grow"></div>
+      <button id="btnForceRefresh" class="btn quiet" type="button">به‌روزرسانی</button>
     </div>
   </header>
 
-  <nav class="nav">
-    <button data-tab="pools" class="on" type="button">Pools</button>
-    <button data-tab="plan" type="button">Plan</button>
-    <button data-tab="positions" type="button">Positions</button>
-    <button data-tab="wallet" type="button">Wallet</button>
+  <nav class="nav" aria-label="بخش‌ها">
+    <button data-tab="wide" class="on" type="button">رنج باز</button>
+    <button data-tab="pools" type="button">استخرها</button>
+    <button data-tab="plan" type="button">برنامه</button>
+    <button data-tab="positions" type="button">موقعیت‌ها</button>
+    <button data-tab="wallet" type="button">کیف پول</button>
   </nav>
 
   <main class="wrap">
-    <section id="tab-pools">
-      <div class="card">
-        <input id="searchBox" placeholder="Search pair or DEX" />
-        <div class="row" style="margin-top:10px">
-          <select id="chainFilter" class="grow"><option value="all">All chains</option></select>
-          <button type="button" class="pill on" data-preset="best">Best now</button>
-          <button type="button" class="pill" data-preset="all">All</button>
-        </div>
-        <details>
-          <summary>More filters</summary>
-          <div class="row" style="margin-top:8px">
-            <button type="button" class="pill" data-preset="hedge">Hedgeable</button>
-            <button type="button" class="pill" data-preset="vfat">VFAT</button>
-            <button type="button" class="pill" data-preset="watch">Watchlist</button>
-            <label class="muted"><input type="checkbox" id="fHideTraps" /> Hide traps</label>
-            <label class="muted"><input type="checkbox" id="fQualityOnly" /> Quality only</label>
+    <section id="tab-wide">
+      <h1>بهترین استخرها برای رنج باز</h1>
+      <p id="wideSummary" class="muted lead">در حال خواندن استخرهای همهٔ شبکه‌ها…</p>
+
+      <div class="controls" id="wideControls">
+        <div class="field">
+          <span class="label" id="widthLabel">رنج قیمت</span>
+          <div class="seg" id="widthSeg" role="group" aria-labelledby="widthLabel">
+            <button type="button" data-width="w25">±۲۵٪</button>
+            <button type="button" data-width="w50">±۵۰٪</button>
+            <button type="button" data-width="full">کامل</button>
+            <button type="button" data-width="band">رنج معمول استخر</button>
           </div>
-        </details>
-        <div id="scanStatus" class="muted" style="margin-top:8px"></div>
+        </div>
+        <label class="field capital">
+          <span class="label">سرمایه (دلار)</span>
+          <input id="wideCapital" type="number" inputmode="decimal" min="1" step="any" />
+        </label>
+        <button id="btnWideFilters" class="btn quiet only-phone" type="button" aria-expanded="false" aria-controls="wideControls">جستجو و فیلتر</button>
+        <label class="field extra">
+          <span class="label">جستجو</span>
+          <input id="wideSearch" type="search" placeholder="مثلاً AERO یا WETH" autocomplete="off" />
+        </label>
+        <label class="field extra">
+          <span class="label">شبکه</span>
+          <select id="wideChain"></select>
+        </label>
+        <label class="field extra">
+          <span class="label">نوع جفت</span>
+          <select id="wideKind">
+            <option value="all">همهٔ جفت‌ها</option>
+            <option value="major">ارزهای اصلی</option>
+            <option value="alt">آلت‌کوین‌ها</option>
+            <option value="stock">سهام توکنی</option>
+            <option value="stable">فقط استیبل</option>
+          </select>
+        </label>
+        <label class="field extra">
+          <span class="label">ترتیب</span>
+          <select id="wideSort">
+            <option value="net">بیشترین سود خالص</option>
+            <option value="exit">کمترین احتمال خروج از رنج</option>
+            <option value="tvl">بیشترین نقدینگی</option>
+          </select>
+        </label>
       </div>
-      <div id="poolCards"></div>
-      <div class="desk-table card hidden" id="deskWrap">
-        <table>
-          <thead><tr><th>Pool</th><th>Chain</th><th>Net APR</th><th>TVL</th><th></th></tr></thead>
-          <tbody id="poolBody"></tbody>
-        </table>
+
+      <div class="filters">
+        <div class="seg" id="tierSeg" role="group" aria-label="وضعیت استخر"></div>
+        <label class="check"><input id="wideAero" type="checkbox" /> فقط Aero</label>
+        <label class="check"><input id="wideWatch" type="checkbox" /> نشان‌شده‌ها</label>
       </div>
-      <p class="muted"><a class="airdrop-link" href="/airdrop">Airdrop radar</a></p>
+      <p id="tierNote" class="muted small"></p>
+
+      <div id="wideList" class="list" aria-live="off"></div>
+      <button id="wideMore" class="btn more hidden" type="button">نمایش بیشتر</button>
+
+      <details class="how">
+        <summary>این عددها چطور حساب می‌شوند؟</summary>
+        <p>سود اعلام‌شدهٔ هر استخر مال رنجی متفاوت است، پس مستقیم قابل مقایسه نیست. اینجا همه به یک رنج برابر تبدیل می‌شوند و بعد «افت نوسان» از آن‌ها کم می‌شود؛ یعنی زیانی که جابه‌جایی قیمت به‌طور میانگین به ال‌پی می‌زند.</p>
+        <p>برای احتیاط، کمترین مقدار بین سود امروز و سود هفتهٔ پیش ملاک است تا جهش یک‌روزه استخری را بالا نیاورد. در Aero سود کارمزد و پاداش استیک با هم جمع نمی‌شوند، چون فقط یکی را می‌گیرید.</p>
+        <p>سود خالص نسبت به نگه‌داشتن همان دو توکن است. اگر قیمت خود توکن‌ها بیفتد، ارزش سرمایه هم پایین می‌آید. همهٔ این‌ها برآورد است، نه تضمین، و با ورود و خروج نقدینگی دیگران ممکن است ظرف یک ساعت هم زیاد عوض شود.</p>
+      </details>
+    </section>
+
+    <section id="tab-pools" class="hidden">
+      <h1>همهٔ استخرها</h1>
+      <p class="muted lead">سود اعلام‌شدهٔ هر استخر در رنج خودش، بدون کسر افت نوسان.</p>
+      <div class="controls two">
+        <label class="field">
+          <span class="label">جستجو</span>
+          <input id="searchBox" type="search" placeholder="جفت یا صرافی" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span class="label">شبکه</span>
+          <select id="chainFilter"></select>
+        </label>
+      </div>
+      <div class="filters">
+        <div class="seg" id="presetSeg" role="group" aria-label="فهرست">
+          <button type="button" data-preset="best">بهترین‌ها</button>
+          <button type="button" data-preset="all">همه</button>
+          <button type="button" data-preset="hedge">قابل هج</button>
+          <button type="button" data-preset="watch">نشان‌شده‌ها</button>
+        </div>
+        <label class="check"><input type="checkbox" id="fHideTraps" /> حذف پرریسک‌ها</label>
+        <label class="check"><input type="checkbox" id="fQualityOnly" /> فقط بدون هشدار</label>
+      </div>
+      <p id="scanStatus" class="muted small"></p>
+      <div id="poolList" class="list"></div>
+      <button id="poolMore" class="btn more hidden" type="button">نمایش بیشتر</button>
+      <p><a class="link" href="/airdrop">رادار ایردراپ</a></p>
     </section>
 
     <section id="tab-plan" class="hidden">
-      <div id="planEmpty" class="card">Choose a pool first. Then enter how much you want to put in.</div>
+      <div id="planEmpty" class="empty">
+        <p>هنوز استخری انتخاب نکرده‌اید. از فهرست «رنج باز» یکی را بزنید تا رنج پیشنهادی و سودش را ببینید.</p>
+        <button class="btn primary" type="button" data-goto="wide">دیدن استخرها</button>
+      </div>
       <div id="planBody" class="hidden">
-        <div class="card">
-          <div id="planPool"></div>
-          <label class="muted">Amount USD</label>
-          <input id="planAmount" type="number" inputmode="decimal" value="1000" />
-          <button id="btnPlan" class="btn primary" type="button" style="width:100%;margin-top:10px">Show recommended range</button>
+        <div id="planPool"></div>
+        <div class="controls two">
+          <label class="field">
+            <span class="label">سرمایه (دلار)</span>
+            <input id="planAmount" type="number" inputmode="decimal" min="1" step="any" />
+          </label>
+          <label class="field" id="customField">
+            <span class="label">رنج دلخواه، درصد از هر طرف</span>
+            <input id="planWidth" type="number" inputmode="decimal" min="1" max="95" step="any" placeholder="مثلاً ۴۰" />
+          </label>
         </div>
+        <div id="planRanges" class="chips"></div>
         <div id="planResult"></div>
-        <details class="card">
-          <summary>Advanced hedge and Go/No-Go</summary>
-          <div class="row">
-            <label class="grow">Lower <input id="calcPa" type="number" step="any" /></label>
-            <label class="grow">Upper <input id="calcPb" type="number" step="any" /></label>
+        <details class="panel" id="advanced">
+          <summary>هج و بررسی ریسک</summary>
+          <div class="controls">
+            <label class="field"><span class="label">حد پایین</span><input id="calcPa" type="number" step="any" /></label>
+            <label class="field"><span class="label">حد بالا</span><input id="calcPb" type="number" step="any" /></label>
+            <label class="field"><span class="label">نوع جفت</span>
+              <select id="calcMode"><option value="volatile_stable">نوسانی / استیبل</option><option value="volatile_volatile">هر دو نوسانی</option></select></label>
+            <label class="field"><span class="label">توکن بدون هج</span>
+              <select id="calcExempt"><option value="none">هیچ‌کدام</option><option value="token0">توکن اول</option><option value="token1">توکن دوم</option></select></label>
+            <label class="field"><span class="label">کل سرمایهٔ شما (دلار)</span><input id="calcPort" type="number" value="100000" /></label>
+            <label class="field"><span class="label">نقد آزاد (دلار)</span><input id="calcFree" type="number" value="100000" /></label>
+            <label class="field"><span class="label">موقعیت‌های باز</span><input id="calcOpen" type="number" value="0" /></label>
           </div>
-          <input id="calcSpot" type="hidden" />
-          <input id="calcLp" type="hidden" />
-          <select id="calcMode"><option value="volatile_stable">volatile / stable</option><option value="volatile_volatile">volatile / volatile</option></select>
-          <select id="calcExempt"><option value="none">no exempt token</option><option value="token0">exempt token0</option><option value="token1">exempt token1</option></select>
-          <label class="grow">Portfolio USD <input id="calcPort" type="number" value="100000" /></label>
-          <label class="grow">Free cash USD <input id="calcFree" type="number" value="100000" /></label>
-          <label class="grow">Open positions <input id="calcOpen" type="number" value="0" /></label>
-          <button id="btnCalc" class="btn" type="button">Run hedge check</button>
-          <button id="btnSave" class="btn good" type="button">Save to positions</button>
-          <div id="goBanner" class="muted" style="margin-top:8px"></div>
-          <div id="calcMetrics"></div>
-          <div id="calcWarnings" class="muted"></div>
+          <div class="row">
+            <button id="btnCalc" class="btn" type="button">بررسی هج</button>
+            <button id="btnHedgeReplay" class="btn" type="button">ال‌پی با شورت در ۳۰ روز گذشته</button>
+          </div>
+          <div id="goBanner"></div>
+          <div id="hedgeBox"></div>
         </details>
       </div>
     </section>
 
     <section id="tab-positions" class="hidden">
-      <div class="card row">
+      <h1>موقعیت‌ها</h1>
+      <div class="row spread">
         <span id="posStatus" class="muted grow"></span>
-        <button id="btnPosRefresh" class="btn" type="button">Refresh</button>
-        <button id="btnExport" class="btn" type="button">Export</button>
-        <button id="btnImport" class="btn" type="button">Import</button>
+        <button id="btnExport" class="btn quiet" type="button">خروجی فایل</button>
+        <button id="btnImport" class="btn quiet" type="button">ورود فایل</button>
         <input type="file" id="importFile" accept=".json" class="hidden" />
       </div>
-      <div id="alertStatus" class="card muted"></div>
       <div id="posCards"></div>
+      <p id="alertStatus" class="muted small"></p>
     </section>
 
     <section id="tab-wallet" class="hidden">
-      <div class="card">
-        <b>Read-only wallet import</b>
-        <p class="muted">Enter a public address only. Never paste a private key. This app does not sign or send transactions.</p>
-        <input id="walletAddr" placeholder="0x…" autocomplete="off" spellcheck="false" autocapitalize="off" />
-        <button id="btnWallet" class="btn primary" type="button" style="width:100%;margin-top:10px">Import positions</button>
-        <p class="muted">VFAT receives the public address to list LP positions and any Sickle performance. Public RPC providers receive the address to look for recently closed NFTs. DefiLlama receives token contracts for USD prices. This server does not store the address or show one visitor’s import to another visitor. Providers may retain request logs.</p>
+      <h1>کیف پول</h1>
+      <p class="muted lead">فقط آدرس عمومی را وارد کنید. هیچ‌وقت کلید خصوصی یا عبارت بازیابی را جایی ننویسید. این سایت هیچ تراکنشی امضا یا ارسال نمی‌کند.</p>
+      <div class="controls two">
+        <label class="field">
+          <span class="label">آدرس عمومی</span>
+          <input id="walletAddr" dir="ltr" placeholder="0x…" autocomplete="off" spellcheck="false" autocapitalize="off" />
+        </label>
+        <button id="btnWallet" class="btn primary" type="button">نمایش موقعیت‌ها</button>
       </div>
       <div id="walletResult"></div>
+      <details class="how">
+        <summary>آدرس من به کجا فرستاده می‌شود؟</summary>
+        <p>VFAT آدرس عمومی را برای فهرست کردن موقعیت‌ها می‌گیرد و سرورهای عمومی RPC آن را برای یافتن موقعیت‌های تازه‌بسته‌شده. DefiLlama فقط آدرس توکن‌ها را می‌بیند. این سرور آدرس را ذخیره نمی‌کند و به بازدیدکنندهٔ دیگری نشان نمی‌دهد. ممکن است آن سرویس‌ها گزارش درخواست‌ها را نگه دارند.</p>
+      </details>
     </section>
   </main>
-  <script src="/static/app.js"></script>
+  <script src="/static/fa.js?v=__V__"></script>
+  <script src="/static/app.js?v=__V__"></script>
 </body>
 </html>

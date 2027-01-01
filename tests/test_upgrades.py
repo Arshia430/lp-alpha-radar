@@ -249,7 +249,7 @@ def test_plan_wallet_and_rebalance_endpoints() -> None:
         assert status.json()["enabled"] is False
         home = client.get("/")
         assert home.status_code == 200
-        assert "recommended range" in home.text.lower() or "Show recommended range" in home.text
+        assert 'lang="fa" dir="rtl"' in home.text and "رنج باز" in home.text
 
 
 def test_replay_accepts_90_day_window_validation() -> None:

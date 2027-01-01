@@ -53,6 +53,14 @@ EXPLORER_BASE: dict[str, str] = {
     "bsc": "https://bscscan.com/address/{addr}",
     "sonic": "https://sonicscan.org/address/{addr}",
     "unichain": "https://uniscan.xyz/address/{addr}",
+    "polygon": "https://polygonscan.com/address/{addr}",
+    "robinhood": "https://robinhoodchain.blockscout.com/address/{addr}",
+    "ink": "https://explorer.inkonchain.com/address/{addr}",
+    "mantle": "https://mantlescan.xyz/address/{addr}",
+    "celo": "https://celoscan.io/address/{addr}",
+    "linea": "https://lineascan.build/address/{addr}",
+    "scroll": "https://scrollscan.com/address/{addr}",
+    "berachain": "https://berascan.com/address/{addr}",
 }
 
 

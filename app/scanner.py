@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 from app.clients import defillama, dexscreener, geckoterminal, perps, vfat
@@ -87,22 +88,37 @@ def _pair_fee_key(p: dict[str, Any]) -> str:
     return f"{p.get('chain','')}:{p.get('dex','')}:{token_key}:{fee}"
 
 
-def _address_key_for_addressless(merged: dict[str, dict[str, Any]], p: dict[str, Any]) -> str | None:
-    want = _pair_fee_key(p)
-    if not want:
-        return None
-    matches = []
-    for key, row in merged.items():
-        addr = str(row.get("pool_address") or "").strip()
-        if addr and _pair_fee_key(row) == want:
-            matches.append(key)
-    if len(matches) == 1:
-        return matches[0]
-    return None
+class _MergedPools(dict[str, dict[str, Any]]):
+    """Merged rows plus an index from pair and fee to addressed rows."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pair_of: dict[str, str] = {}
+        self._keys_for: dict[str, set[str]] = {}
+
+    def _unindex(self, key: str) -> None:
+        pair = self._pair_of.pop(key, None)
+        if pair is not None:
+            self._keys_for[pair].discard(key)
+
+    def __setitem__(self, key: str, row: dict[str, Any]) -> None:
+        self._unindex(key)
+        super().__setitem__(key, row)
+        if str(row.get("pool_address") or "").strip():
+            pair = _pair_fee_key(row)
+            self._pair_of[key] = pair
+            self._keys_for.setdefault(pair, set()).add(key)
+
+    def take(self, key: str) -> dict[str, Any]:
+        self._unindex(key)
+        return super().pop(key)
+
+    def addressed(self, pair: str) -> set[str]:
+        return self._keys_for.get(pair, set())
 
 
 def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    merged: dict[str, dict[str, Any]] = {}
+    merged = _MergedPools()
     for plist in pool_lists:
         for p in plist:
             addr = str(p.get("pool_address") or "").strip()
@@ -110,14 +126,14 @@ def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 key = _dedupe_key(p)
                 # Pull in an earlier addressless record for this same pool.
                 loose = _pair_fee_key(p)
-                addressed_same_pair = [
-                    row_key
-                    for row_key, row in merged.items()
-                    if str(row.get("pool_address") or "").strip() and _pair_fee_key(row) == loose
-                ]
                 # Attach an addressless row only when this pair and fee match one addressed pool.
-                if loose and loose in merged and not str(merged[loose].get("pool_address") or "").strip() and addressed_same_pair in ([], [key]):
-                    pending = merged.pop(loose)
+                if (
+                    loose
+                    and loose in merged
+                    and not str(merged[loose].get("pool_address") or "").strip()
+                    and merged.addressed(loose) <= {key}
+                ):
+                    pending = merged.take(loose)
                     pending["pool_address"] = addr
                     if key in merged:
                         combined = merge_pool_records(merged[key], pending)
@@ -129,9 +145,10 @@ def merge_pools(*pool_lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
             else:
                 key = str(p.get("_merge_key") or _dedupe_key(p))
                 # An addressless pool joins the addressed pool with the same pair and fee.
-                address_key = _address_key_for_addressless(merged, p)
-                if address_key:
-                    key = address_key
+                loose = _pair_fee_key(p)
+                same_pair = merged.addressed(loose) if loose else set()
+                if len(same_pair) == 1:
+                    key = next(iter(same_pair))
             prev = merged.get(key)
             if prev and not addr and _same_source_conflict(prev, p):
                 pool_id = str(p.get("pool_id") or "")
@@ -414,6 +431,43 @@ def enrich_pool(p: dict[str, Any], hedge: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def enrich_all(pools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Attach hedge, yield, quality and link fields, best alpha score first."""
+    enriched: list[dict[str, Any]] = []
+    for p in pools:
+        cls = classify_pair(p)
+        p["volatile_token0"] = cls["volatile_token0"]
+        hedge = perps.hedge_quote_for_token(str(cls.get("hedge_symbol") or p.get("token0") or ""))
+        if not hedge["hedgeable"] and p.get("token1"):
+            hedge = perps.hedge_quote_for_token(str(p["token1"]))
+        row = enrich_pool(p, hedge)
+        if row:
+            enriched.append(row)
+    enriched.sort(key=lambda x: x.get("alpha_score", 0), reverse=True)
+    return enriched
+
+
+def prepare_plan_pool(pool: dict[str, Any]) -> dict[str, Any]:
+    """Enrich one wide-range pool for the plan tab. Scanner gates never hide it."""
+    p = dict(pool)
+    p.setdefault("category", CATEGORY_CLMM)
+    rows = enrich_all([dict(p)])
+    if rows:
+        return rows[0]
+    cls = classify_pair(p)
+    return {**build_verified_links(p), **{k: cls[k] for k in ("pair_type", "hedge_symbol", "volatile_token0", "volatile_token1")}}
+
+
+async def _vfat_first(
+    on_partial: Callable[[list[dict[str, Any]]], None] | None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """VFAT answers in seconds, so its pools are shown while the slower sources load."""
+    pools, err = await vfat.scan_vfat()
+    if on_partial and pools:
+        on_partial(await asyncio.to_thread(enrich_all, [dict(p) for p in pools]))
+    return pools, err
+
+
 async def _empty_defillama() -> tuple[list[dict[str, Any]], None]:
     return [], None
 
@@ -422,6 +476,7 @@ async def scan_all_with_status(
     *,
     fast: bool = False,
     verify_gate: bool = False,
+    on_partial: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     if not fast:
         await perps.refresh_perp_cache(force=True)
@@ -448,33 +503,21 @@ async def scan_all_with_status(
         vf, vf_err = [], None
         ds_extra = ds_extra or []
     else:
-        gt_res, ll_res, ds_extra = await asyncio.gather(gt_task, ll_task, ds_task)
+        gt_res, ll_res, ds_extra, (vf, vf_err) = await asyncio.gather(
+            gt_task, ll_task, ds_task, _vfat_first(on_partial)
+        )
         gt, gt_err = gt_res if isinstance(gt_res, tuple) else (gt_res, None)
         ll, ll_err = ll_res if isinstance(ll_res, tuple) else (ll_res, None)
         ds_extra = ds_extra or []
-        vf, vf_err = await vfat.scan_vfat()
-    pools = merge_pools(gt, ll, vf, ds_extra)
+    pools = await asyncio.to_thread(merge_pools, gt, ll, vf, ds_extra)
     for p in pools:
         p.setdefault("category", classify_category(p))
     if not fast:
         pools = await dexscreener.enrich_defillama_clmm(pools, limit=50)
-        pools = merge_pools(pools)
+        pools = await asyncio.to_thread(merge_pools, pools)
     if fast:
         pools = sorted(pools, key=lambda x: -float(x.get("tvl_usd") or 0))[:90]
-    enriched: list[dict[str, Any]] = []
-    for p in pools:
-        cls = classify_pair(p)
-        p["volatile_token0"] = cls["volatile_token0"]
-        sym = cls.get("hedge_symbol") or p.get("token0")
-        hedge = perps.hedge_quote_for_token(str(sym or ""))
-        if not hedge["hedgeable"]:
-            t1 = p.get("token1")
-            if t1:
-                hedge = perps.hedge_quote_for_token(str(t1))
-        row = enrich_pool(p, hedge)
-        if row:
-            enriched.append(row)
-    enriched.sort(key=lambda x: x.get("alpha_score", 0), reverse=True)
+    enriched = await asyncio.to_thread(enrich_all, pools)
     status = {
         "geckoterminal": {"count": len(gt), "error": gt_err},
         "defillama": {"count": len(ll), "error": ll_err},
