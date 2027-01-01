@@ -115,4 +115,4 @@ Set `NTFY_ENABLED=true` and a private `NTFY_TOPIC`. Optional `NTFY_TOKEN` is sen
 
 ## Wallet import
 
-`POST /api/wallet/import` accepts a public address in the JSON body. The address is sent to VFAT and public RPC providers. Results are not stored in SQLite and are not listed for other visitors.
+`POST /api/wallet/import` accepts a public address in the JSON body. The address is sent to VFAT and public RPC providers. Results are not stored in SQLite and are not listed for other visitors. Each open position also gets an estimated monthly fee income: the pool's recent fee APR, scaled to that position's own range. A staked position, or one whose price is outside its range, is shown as zero. Gauge rewards are not counted as fees.

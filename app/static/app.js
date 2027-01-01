@@ -654,7 +654,11 @@ async function importWallet() {
     const j = await api("/api/wallet/import", { address: $("walletAddr").value.trim() });
     if (!j.ok) throw new Error(j.error);
     const issues = (j.issues || []).map((i) => `<li>${esc(tr(i))}</li>`).join("");
-    box.innerHTML = `<p>${num(j.open_count)} موقعیت باز و ${num(j.closed_count)} موقعیت بسته پیدا شد.</p>
+    const missing = j.monthly_fee_missing ? ` برای ${num(j.monthly_fee_missing)} موقعیت نرخ کارمزد پیدا نشد و در این جمع نیست.` : "";
+    box.innerHTML = `<div class="panel"><div class="muted">درآمد ماهانه از کارمزد</div>
+        <div class="headline mid">${j.monthly_fee_usd == null ? "نامشخص" : usd(j.monthly_fee_usd)}</div>
+        <p class="muted small">برآورد از نرخ کارمزد اخیر هر استخر، برای رنج همین موقعیت. کارمزد برنداشته جداست.${missing}</p></div>
+      <p>${num(j.open_count)} موقعیت باز و ${num(j.closed_count)} موقعیت بسته پیدا شد.</p>
       ${issues ? `<ul class="muted small">${issues}</ul>` : ""}
       ${(j.open_positions || []).map(walletPanel).join("")}
       ${(j.closed_positions || []).map((p) => `<div class="panel"><h2><bdi dir="ltr">${esc(p.pair)}</bdi> <span class="muted small">بسته‌شده</span></h2>
@@ -667,10 +671,18 @@ async function importWallet() {
   }
 }
 
+function feeMonth(p) {
+  if (p.fee_month_note === "staked") return "صفر، چون استیک شده و کارمزد نمی‌گیرد";
+  if (p.fee_month_note === "out_of_range") return "صفر، چون قیمت بیرون رنج است";
+  if (p.monthly_fee_usd == null) return "نامشخص";
+  return usd(p.monthly_fee_usd);
+}
+
 function walletPanel(p) {
   return `<div class="panel"><h2><bdi dir="ltr">${esc(p.pair)}</bdi></h2>
     <div class="muted"><bdi>${esc(p.protocol)}</bdi>، ${esc(chainName(p.chain))}</div>
-    <dl class="pairs"><dt>ارزش الان</dt><dd>${usd(p.current_value_usd)}</dd>
+    <dl class="pairs"><dt>درآمد ماهانه از کارمزد</dt><dd>${feeMonth(p)}</dd>
+      <dt>ارزش الان</dt><dd>${usd(p.current_value_usd)}</dd>
       <dt>کارمزد برداشت‌نشده</dt><dd>${usd(p.unclaimed_fees_usd)}</dd>
       <dt>پاداش</dt><dd>${usd(p.rewards_usd)}</dd>
       <dt>سود و زیان از نگاه VFAT</dt><dd>${usd(p.provider_pnl_usd)}</dd>
