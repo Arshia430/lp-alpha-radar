@@ -137,6 +137,19 @@ def test_a_zero_fee_week_stays_zero_and_does_not_use_the_market_fallback(monkeyp
     assert row["monthly_fee_usd"] == 0 and row["fee_month_note"] == "estimate"
 
 
+def test_an_unmeasured_zero_fee_apr_can_still_use_the_market(monkeypatch) -> None:
+    SCAN_CACHE["pools"] = [_pool(direct_fee_apr=0.0, fee_prior_week_apr=None)]
+
+    async def fake_day(chain, address):
+        return 100_000.0, 1_000_000.0
+
+    monkeypatch.setattr("app.wallet._pool_day", fake_day)
+    row = _row(fee_tier=0.003, tick_low=-887272, tick_high=887272, full_range=True)
+    asyncio.run(_fill_fee_estimates([row]))
+    assert row["fee_month_note"] == "estimate"
+    assert row["monthly_fee_usd"] == round(1200 * 10.95 / 100 / 12, 2)
+
+
 def test_missing_ticks_on_a_concentrated_position_stay_unknown(monkeypatch) -> None:
     SCAN_CACHE["pools"] = []
 

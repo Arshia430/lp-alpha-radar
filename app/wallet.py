@@ -508,7 +508,15 @@ def _fee_quote(chain: str, address: str) -> dict[str, Any] | None:
             pass
     if fee_apr < 0:
         return None
+    # A stored 0 can mean the fee was never measured. Only a positive rate
+    # capped by a real zero week is a confirmed zero.
     if fee_apr == 0:
+        try:
+            measured = float(fee) > 0 and prior is not None and float(prior) == 0
+        except (TypeError, ValueError):
+            measured = False
+        if not measured:
+            return None
         return {"fee_apr": 0.0, "quoted": 1.0, "full": True, "zero": True}
     full = (
         pool.get("pool_type") in {"volatile", "stable"}
